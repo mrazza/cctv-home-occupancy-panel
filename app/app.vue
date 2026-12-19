@@ -8,6 +8,14 @@
           <h1 class="logo-title" data-testid="app-logo-title">{{ panelTitle }}</h1>
         </div>
         <div class="header-meta">
+          <span
+            v-if="isOffline && offlineDiagnostics"
+            class="offline-diagnostics-pill"
+            :title="offlineDiagnostics.message"
+            data-testid="offline-diagnostics"
+          >
+            {{ offlineDiagnosticsSummary }}
+          </span>
           <span 
             :class="['pulse-indicator', isOffline ? 'indicator-offline' : 'indicator-online']"
             data-testid="header-pulse-indicator"
@@ -28,7 +36,7 @@
         <!-- Left Side: Status Metrics and Live Video Feed -->
         <div class="dashboard-left">
           <div class="left-column-grid">
-            <StatusCard :status="status" />
+            <StatusCard :status="status" :now-ms="nowMs" />
             <LiveFeedCard :status="status" />
           </div>
         </div>
@@ -44,8 +52,14 @@
             <EventTimeline 
               :events="events"
               :limit="eventsLimit"
+              :near-misses="nearMisses"
+              :near-misses-loading="nearMissesLoading"
+              :near-misses-unavailable="nearMissesUnavailable"
+              :near-misses-error="nearMissesError"
+              :near-miss-count="status.near_miss_count"
               @view-snapshot="openLightbox"
               @load-more="handleLoadMore"
+              @fetch-near-misses="fetchNearMisses"
             />
           </div>
         </div>
@@ -65,14 +79,17 @@
       :video-src="lightbox.videoSrc"
       :title="lightbox.title"
       :subtitle="lightbox.subtitle"
+      :trajectory="lightbox.trajectory"
       @close="closeLightbox"
     />
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useSafeConfig } from './composables/useSafeConfig'
 import { useOccupancy } from './composables/useOccupancy'
+import { formatTime } from './utils/formatTime'
 
 const config = useSafeConfig()
 const panelTitle = config.public.panelTitle
@@ -80,10 +97,17 @@ const panelTitle = config.public.panelTitle
 const {
   status,
   isOffline,
+  offlineDiagnostics,
+  nowMs,
   events,
   eventsLimit,
+  nearMisses,
+  nearMissesLoading,
+  nearMissesUnavailable,
+  nearMissesError,
   toasts,
   lightbox,
+  fetchNearMisses,
   handleLoadMore,
   handleReconcile,
   addToast,
@@ -91,6 +115,17 @@ const {
   openLightbox,
   closeLightbox
 } = useOccupancy()
+
+const offlineDiagnosticsSummary = computed(() => {
+  const diag = offlineDiagnostics.value!
+  const reason = diag.isTimeout
+    ? 'Timeout'
+    : diag.statusCode
+      ? `HTTP ${diag.statusCode}`
+      : 'Error'
+  const lastOk = diag.lastSuccessAt ? ` · Last OK: ${formatTime(diag.lastSuccessAt)}` : ''
+  return `${diag.endpoint} (${reason})${lastOk}`
+})
 </script>
 
 <style scoped>
@@ -177,6 +212,18 @@ const {
 
 .meta-status-text.status-offline {
   color: var(--accent-danger);
+}
+
+.offline-diagnostics-pill {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--accent-warning);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: var(--radius-full);
+  padding: 2px 8px;
+  white-space: nowrap;
 }
 
 /* Dashboard spacing setup */

@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="lightbox">
       <div 
-        v-if="isOpen && imageSrc" 
+        v-if="isOpen && (imageSrc || videoSrc)" 
         class="overlay-backdrop" 
         @click.self="$emit('close')"
         role="dialog"
@@ -13,8 +13,8 @@
           &times;
         </button>
         <div class="overlay-content animate-zoom">
-          <!-- Media Selector Tabs if video is available -->
-          <div v-if="videoSrc" class="media-tabs-bar" data-testid="lightbox-media-tabs">
+          <!-- Media Selector Tabs if both snapshot and video are available -->
+          <div v-if="imageSrc && videoSrc" class="media-tabs-bar" data-testid="lightbox-media-tabs">
             <button 
               type="button"
               class="media-tab-btn" 
@@ -31,33 +31,97 @@
               @click="activeTab = 'video'"
               data-testid="tab-video"
             >
-              5s Video Replay
+              {{ videoTabLabel }}
+            </button>
+          </div>
+
+          <!-- Trajectory Overlay Toggle when playing a clip with trajectory data -->
+          <div v-if="canShowTrajectory" class="trajectory-controls">
+            <button
+              type="button"
+              class="media-tab-btn"
+              :class="{ active: showTrajectory }"
+              @click="showTrajectory = !showTrajectory"
+              data-testid="trajectory-toggle"
+            >
+              Trajectory Overlay: {{ showTrajectory ? 'On' : 'Off' }}
             </button>
           </div>
 
           <!-- Video Player -->
           <div v-if="activeTab === 'video' && videoSrc" class="lightbox-video-wrapper">
-            <video 
-              :src="videoSrc" 
-              controls 
-              autoplay 
-              loop 
-              class="lightbox-video"
-              data-testid="lightbox-video"
-              @error="handleVideoError"
-            />
-            <div v-if="videoError" class="video-error-badge">
-              Video replay unavailable for this event
+            <div class="video-stage">
+              <video 
+                :src="videoSrc" 
+                controls 
+                autoplay 
+                loop 
+                class="lightbox-video"
+                data-testid="lightbox-video"
+                @loadedmetadata="handleVideoMetadata"
+                @error="handleVideoError"
+              />
+              <svg
+                v-if="canShowTrajectory && showTrajectory"
+                class="trajectory-overlay"
+                :viewBox="`0 0 ${svgWidth} ${svgHeight}`"
+                preserveAspectRatio="xMidYMid meet"
+                data-testid="trajectory-svg"
+              >
+                <line
+                  v-if="trajectoryFirstPoint"
+                  :x1="trajectoryFirstPoint[0]"
+                  :y1="trajectoryFirstPoint[1]"
+                  :x2="trajectory!.points[0][0]"
+                  :y2="trajectory!.points[0][1]"
+                  stroke="#0ea5e9"
+                  stroke-width="2"
+                  stroke-dasharray="6 4"
+                  data-testid="trajectory-connector"
+                />
+                <circle
+                  v-if="trajectoryFirstPoint"
+                  :cx="trajectoryFirstPoint[0]"
+                  :cy="trajectoryFirstPoint[1]"
+                  r="7"
+                  fill="none"
+                  stroke="#0ea5e9"
+                  stroke-width="3"
+                  data-testid="trajectory-start"
+                />
+                <polyline
+                  :points="polylinePoints"
+                  fill="none"
+                  stroke="#f59e0b"
+                  stroke-width="3"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  data-testid="trajectory-polyline"
+                />
+                <circle
+                  :cx="trajectoryEndPoint[0]"
+                  :cy="trajectoryEndPoint[1]"
+                  r="6"
+                  fill="#f43f5e"
+                  stroke="#ffffff"
+                  stroke-width="1.5"
+                  data-testid="trajectory-end"
+                />
+              </svg>
             </div>
           </div>
 
           <!-- Static Snapshot Image -->
           <img 
-            v-else
+            v-else-if="imageSrc"
             :src="imageSrc" 
             :alt="title || 'Snapshot Details'" 
             class="lightbox-image"
           />
+
+          <div v-if="videoError" class="video-error-badge" data-testid="video-error-badge">
+            Video replay unavailable for this event
+          </div>
 
           <div class="lightbox-details">
             <h3 class="lightbox-title">{{ title || 'Snapshot Details' }}</h3>
@@ -70,7 +134,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
+import type { TrajectoryOverlay } from '../types'
 
 const props = withDefaults(
   defineProps<{
@@ -79,12 +144,14 @@ const props = withDefaults(
     videoSrc?: string
     title?: string
     subtitle?: string
+    trajectory?: TrajectoryOverlay | null
   }>(),
   {
     imageSrc: '',
     videoSrc: '',
     title: '',
-    subtitle: ''
+    subtitle: '',
+    trajectory: null
   }
 )
 
@@ -94,26 +161,75 @@ defineEmits<{
 
 const activeTab = ref<'snapshot' | 'video'>('snapshot')
 const videoError = ref(false)
+const videoDuration = ref<number | null>(null)
+const videoWidth = ref<number>(0)
+const videoHeight = ref<number>(0)
+const showTrajectory = ref(true)
+
+const videoTabLabel = computed(() =>
+  videoDuration.value !== null
+    ? `Video Replay (${videoDuration.value.toFixed(1)}s)`
+    : 'Video Replay'
+)
+
+const svgWidth = computed(() => props.trajectory?.frameWidth || videoWidth.value)
+const svgHeight = computed(() => props.trajectory?.frameHeight || videoHeight.value)
+
+const canShowTrajectory = computed(() =>
+  activeTab.value === 'video' &&
+  Boolean(props.trajectory && props.trajectory.points.length > 0) &&
+  svgWidth.value > 0 &&
+  svgHeight.value > 0
+)
+
+const polylinePoints = computed(() =>
+  props.trajectory!.points.map(p => `${p[0]},${p[1]}`).join(' ')
+)
+
+const trajectoryFirstPoint = computed(() => props.trajectory?.firstPoint ?? null)
+
+const trajectoryEndPoint = computed(() => {
+  const pts = props.trajectory!.points
+  return props.trajectory?.lastPoint ?? pts[pts.length - 1]
+})
+
+const handleVideoMetadata = (event: Event) => {
+  const video = event.target as HTMLVideoElement
+  if (Number.isFinite(video.duration) && video.duration > 0) {
+    videoDuration.value = video.duration
+  }
+  if (video.videoWidth > 0 && video.videoHeight > 0) {
+    videoWidth.value = video.videoWidth
+    videoHeight.value = video.videoHeight
+  }
+}
 
 const handleVideoError = () => {
   videoError.value = true
-  activeTab.value = 'snapshot'
+  if (props.imageSrc) {
+    activeTab.value = 'snapshot'
+  }
 }
 
 watch(() => props.isOpen, (open) => {
   if (open) {
-    activeTab.value = 'snapshot'
+    activeTab.value = !props.imageSrc && props.videoSrc ? 'video' : 'snapshot'
     videoError.value = false
+    videoDuration.value = null
+    videoWidth.value = 0
+    videoHeight.value = 0
+    showTrajectory.value = true
   }
 })
 </script>
 
 <style scoped>
-.media-tabs-bar {
+.media-tabs-bar,
+.trajectory-controls {
   display: flex;
   justify-content: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .media-tab-btn {
@@ -150,6 +266,12 @@ watch(() => props.isOpen, (open) => {
   align-items: center;
 }
 
+.video-stage {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+}
+
 .lightbox-video {
   max-width: 100%;
   max-height: 70vh;
@@ -157,6 +279,15 @@ watch(() => props.isOpen, (open) => {
   box-shadow: var(--shadow-lg), 0 0 50px rgba(99, 102, 241, 0.15);
   border: 1px solid var(--border-glass);
   background: #000;
+}
+
+.trajectory-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  border-radius: var(--radius-md);
 }
 
 .video-error-badge {
