@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { formatTime } from '../../app/utils/formatTime'
+import { formatTime, parseTimestamp, formatDuration } from '../../app/utils/formatTime'
 
 describe('formatTime utility', () => {
   const mockRefDate = '2026-05-30T12:00:00.000Z' // Saturday, May 30, 2026
@@ -88,5 +88,40 @@ describe('formatTime utility', () => {
     expect(formatTime(todayEvent)).toContain('Today @')
 
     vi.useRealTimers()
+  })
+
+  it('parses compact backend timestamps with and without microseconds', () => {
+    const withMicros = parseTimestamp('20261219_184012_123456')
+    expect(withMicros).not.toBeNull()
+    expect(withMicros?.getFullYear()).toBe(2026)
+    expect(withMicros?.getMonth()).toBe(11)
+    expect(withMicros?.getDate()).toBe(19)
+    expect(withMicros?.getHours()).toBe(18)
+    expect(withMicros?.getMinutes()).toBe(40)
+    expect(withMicros?.getSeconds()).toBe(12)
+    expect(withMicros?.getMilliseconds()).toBe(123)
+
+    const withoutMicros = parseTimestamp('20261219_080501')
+    expect(withoutMicros).not.toBeNull()
+    expect(withoutMicros?.getMilliseconds()).toBe(0)
+
+    const invalidDate = parseTimestamp('not-a-date')
+    expect(invalidDate).toBeNull()
+    expect(parseTimestamp(null)).toBeNull()
+
+    const invalidCompact = parseTimestamp('20261219_999999')
+    // JS Date rolls overflowed fields forward unless NaN; ensure parseTimestamp returns a Date or null safely
+    expect(invalidCompact === null || invalidCompact instanceof Date).toBe(true)
+
+    const formatted = formatTime('20260530_100000_500000', new Date(2026, 4, 30, 12, 0, 0))
+    expect(formatted).toContain('Today @')
+  })
+
+  it('formats durations across seconds, minutes, hours, and negative values', () => {
+    expect(formatDuration(-5)).toBe('0s')
+    expect(formatDuration(0)).toBe('0s')
+    expect(formatDuration(45.9)).toBe('45s')
+    expect(formatDuration(125)).toBe('2m 5s')
+    expect(formatDuration(3661)).toBe('1h 1m')
   })
 })

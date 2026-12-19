@@ -368,4 +368,50 @@ describe('LiveFeedCard component', () => {
     const img = wrapper.find('[data-testid="live-feed-img"]') as any
     expect(img.element.src).toContain('enhance_low_light=true')
   })
+
+  it('renders corridor-mode tooltips and legend items including Motion ROI', async () => {
+    document.body.innerHTML = ''
+    const wrapper = mount(LiveFeedCard, {
+      props: {
+        status: {
+          is_someone_home: false,
+          current_occupancy: 0,
+          system_state: 'IDLE',
+          last_updated: '',
+          last_processed_frame: '',
+          crossing_mode: 'doorway_corridor'
+        }
+      }
+    })
+
+    expect(wrapper.find('[data-testid="tripwire-toggle-label"]').attributes('title')).toBe('Approach / Doorway Zones & Detection ROI')
+    expect(wrapper.find('[data-testid="roi-toggle-label"]').attributes('title')).toBe('Motion & Detection ROI')
+    expect(wrapper.find('[data-testid="enhance-toggle-label"]').attributes('title')).toBe('Low-Light Contrast Preview (display only)')
+
+    await wrapper.find('[data-testid="live-feed-container"]').trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const overlay = document.body.querySelector('[data-testid="expanded-feed-overlay"]') as HTMLDivElement
+    const zonesCheckbox = overlay.querySelector('[data-testid="expanded-tripwire-toggle-label"] input') as HTMLInputElement
+    const roiCheckbox = overlay.querySelector('[data-testid="expanded-roi-toggle-label"] input') as HTMLInputElement
+    const enhanceCheckbox = overlay.querySelector('[data-testid="expanded-enhance-toggle-label"] input') as HTMLInputElement
+    zonesCheckbox.click()
+    roiCheckbox.click()
+    enhanceCheckbox.click()
+    await wrapper.vm.$nextTick()
+
+    expect((overlay.querySelector('[data-testid="expanded-feed-img"]') as HTMLImageElement).src).toContain('enhance_low_light=true')
+
+    const legend = overlay.querySelector('[data-testid="zone-legend"]')
+    expect(legend).not.toBeNull()
+    expect(legend?.textContent).toContain('Corridor:')
+    expect(legend?.textContent).toContain('Doorway (+1)')
+    expect(legend?.textContent).toContain('Approach (-1)')
+    expect(legend?.textContent).toContain('Detection ROI')
+    // Toggle zones off so only ROI legend renders
+    zonesCheckbox.click()
+    await wrapper.vm.$nextTick()
+    expect(legend?.textContent).not.toContain('Corridor:')
+    expect(legend?.textContent).toContain('Motion ROI')
+  })
 })

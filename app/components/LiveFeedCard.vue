@@ -3,17 +3,17 @@
     <div class="card-header">
       <h2 class="card-title">Live Video Feed</h2>
       <div class="stream-controls">
-        <label class="toggle-control" data-testid="tripwire-toggle-label">
+        <label class="toggle-control" :title="zonesTooltip" data-testid="tripwire-toggle-label">
           <input type="checkbox" v-model="showTripwire" @change="refreshFrame" />
           <span class="toggle-slider"></span>
-          <span class="toggle-label">Tripwire / Zones</span>
+          <span class="toggle-label">Zones</span>
         </label>
-        <label class="toggle-control" data-testid="roi-toggle-label">
+        <label class="toggle-control" :title="roiTooltip" data-testid="roi-toggle-label">
           <input type="checkbox" v-model="showRoi" @change="refreshFrame" />
           <span class="toggle-slider"></span>
           <span class="toggle-label">ROI</span>
         </label>
-        <label class="toggle-control" data-testid="enhance-toggle-label">
+        <label class="toggle-control" :title="enhanceTooltip" data-testid="enhance-toggle-label">
           <input type="checkbox" v-model="showEnhancement" @change="refreshFrame" />
           <span class="toggle-slider"></span>
           <span class="toggle-label">Enhance</span>
@@ -79,17 +79,17 @@
               LIVE VIDEO FEED
             </h3>
             <div class="stream-controls in-overlay">
-              <label class="toggle-control" data-testid="expanded-tripwire-toggle-label">
+              <label class="toggle-control" :title="zonesTooltip" data-testid="expanded-tripwire-toggle-label">
                 <input type="checkbox" v-model="showTripwire" @change="refreshFrame" />
                 <span class="toggle-slider"></span>
-                <span class="toggle-label">Tripwire / Zones</span>
+                <span class="toggle-label">Zones</span>
               </label>
-              <label class="toggle-control" data-testid="expanded-roi-toggle-label">
+              <label class="toggle-control" :title="roiTooltip" data-testid="expanded-roi-toggle-label">
                 <input type="checkbox" v-model="showRoi" @change="refreshFrame" />
                 <span class="toggle-slider"></span>
                 <span class="toggle-label">ROI</span>
               </label>
-              <label class="toggle-control" data-testid="expanded-enhance-toggle-label">
+              <label class="toggle-control" :title="enhanceTooltip" data-testid="expanded-enhance-toggle-label">
                 <input type="checkbox" v-model="showEnhancement" @change="refreshFrame" />
                 <span class="toggle-slider"></span>
                 <span class="toggle-label">Enhance</span>
@@ -97,12 +97,21 @@
             </div>
           </div>
 
-          <div v-if="showTripwire" class="zone-legend-bar" data-testid="zone-legend">
-            <span class="legend-title">Dual-Zone:</span>
-            <span class="legend-item"><span class="legend-dot green"></span>Inside (+1)</span>
-            <span class="legend-item"><span class="legend-dot amber"></span>Threshold (0)</span>
-            <span class="legend-item"><span class="legend-dot orange"></span>Outside (-1)</span>
-            <span class="legend-item"><span class="legend-dot red"></span>Foot Anchor</span>
+          <div v-if="showTripwire || showRoi" class="zone-legend-bar" data-testid="zone-legend">
+            <template v-if="showTripwire && isCorridorMode">
+              <span class="legend-title">Corridor:</span>
+              <span class="legend-item"><span class="legend-dot green"></span>Doorway (+1)</span>
+              <span class="legend-item"><span class="legend-dot orange"></span>Approach (-1)</span>
+              <span class="legend-item"><span class="legend-dot cyan"></span>Detection ROI</span>
+            </template>
+            <template v-else-if="showTripwire">
+              <span class="legend-title">Dual-Zone:</span>
+              <span class="legend-item"><span class="legend-dot green"></span>Inside (+1)</span>
+              <span class="legend-item"><span class="legend-dot amber"></span>Threshold (0)</span>
+              <span class="legend-item"><span class="legend-dot orange"></span>Outside (-1)</span>
+              <span class="legend-item"><span class="legend-dot red"></span>Anchor</span>
+            </template>
+            <span v-if="showRoi" class="legend-item"><span class="legend-dot yellow"></span>Motion ROI</span>
           </div>
 
           <div class="expanded-image-container">
@@ -130,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useSafeConfig } from '../composables/useSafeConfig'
 import type { OccupancyStatus } from '../types'
 
@@ -148,6 +157,13 @@ const props = withDefaults(
     })
   }
 )
+
+const isCorridorMode = computed(() => props.status?.crossing_mode === 'doorway_corridor')
+const zonesTooltip = computed(() =>
+  isCorridorMode.value ? 'Approach / Doorway Zones & Detection ROI' : 'Tripwire / Dead Zone'
+)
+const roiTooltip = 'Motion & Detection ROI'
+const enhanceTooltip = 'Low-Light Contrast Preview (display only)'
 
 const showTripwire = ref(false)
 const showRoi = ref(false)
@@ -515,8 +531,10 @@ watch(() => props.status, () => {
 }
 
 .legend-dot.green { background: #00e664; box-shadow: 0 0 6px rgba(0, 230, 100, 0.4); }
-.legend-dot.amber { background: #00d7ff; box-shadow: 0 0 6px rgba(0, 215, 255, 0.4); }
-.legend-dot.orange { background: #008cff; box-shadow: 0 0 6px rgba(0, 140, 255, 0.4); }
+.legend-dot.amber { background: #ffd700; box-shadow: 0 0 6px rgba(255, 215, 0, 0.4); }
+.legend-dot.orange { background: #ff8c00; box-shadow: 0 0 6px rgba(255, 140, 0, 0.4); }
 .legend-dot.red { background: #f43f5e; box-shadow: 0 0 6px rgba(244, 63, 94, 0.4); }
+.legend-dot.cyan { background: #00ffff; box-shadow: 0 0 6px rgba(0, 255, 255, 0.4); }
+.legend-dot.yellow { background: #ffff00; box-shadow: 0 0 6px rgba(255, 255, 0, 0.4); }
 
 </style>
