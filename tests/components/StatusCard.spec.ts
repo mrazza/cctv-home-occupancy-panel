@@ -249,4 +249,60 @@ describe('StatusCard component', () => {
     })
     expect(wrapper.find('[data-testid="stuck-active-warning"]').text()).toContain('ACTIVE continuously for 6m 0s')
   })
+
+  it('emits quick-adjust events and renders pipeline chips and active orbit ring', async () => {
+    const wrapper = mount(StatusCard, {
+      props: {
+        isOffline: false,
+        status: {
+          is_someone_home: true,
+          current_occupancy: 2,
+          system_state: 'ACTIVE',
+          last_updated: '',
+          last_processed_frame: '',
+          crossing_mode: 'doorway_corridor',
+          trigger_mode: 'continuous',
+          tracker_point: 'bottom_center',
+          active_tracks: 1
+        }
+      }
+    })
+
+    expect(wrapper.find('[data-testid="ring-orbit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="pipeline-chips"]').text()).toContain('Corridor')
+    expect(wrapper.find('[data-testid="pipeline-chips"]').text()).toContain('continuous')
+    expect(wrapper.find('[data-testid="pipeline-chips"]').text()).toContain('bottom_center')
+    expect(wrapper.find('[data-testid="telemetry-tracks"]').classes()).toContain('highlighted')
+
+    await wrapper.find('[data-testid="quick-inc-btn"]').trigger('click')
+    await wrapper.find('[data-testid="quick-dec-btn"]').trigger('click')
+    expect(wrapper.emitted('quick-adjust')).toEqual([[1], [-1]])
+
+    await wrapper.setProps({
+      isOffline: true,
+      status: {
+        is_someone_home: false,
+        current_occupancy: 0,
+        system_state: 'OFFLINE',
+        last_updated: '',
+        last_processed_frame: '',
+        crossing_mode: 'dual_zone'
+      }
+    })
+    expect(wrapper.find('[data-testid="pipeline-chips"]').text()).toContain('Dual-Zone')
+    expect(wrapper.find('[data-testid="quick-inc-btn"]').attributes()).toHaveProperty('disabled')
+    expect(wrapper.find('[data-testid="quick-dec-btn"]').attributes()).toHaveProperty('disabled')
+
+    await wrapper.setProps({
+      status: {
+        is_someone_home: true,
+        current_occupancy: 1,
+        system_state: 'IDLE',
+        last_updated: '',
+        last_processed_frame: '',
+        crossing_mode: 'custom_mode'
+      }
+    })
+    expect(wrapper.find('[data-testid="pipeline-chips"]').text()).toContain('custom_mode')
+  })
 })

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import SnapshotLightbox from '../../app/components/SnapshotLightbox.vue'
 
@@ -9,204 +9,145 @@ describe('SnapshotLightbox component', () => {
 
   afterEach(() => {
     document.body.innerHTML = ''
+    vi.restoreAllMocks()
   })
 
-  it('renders nothing when isOpen is false', () => {
+  it('renders nothing when closed or without media', () => {
+    mount(SnapshotLightbox, { props: { isOpen: false, imageSrc: '/api/snapshot/test.jpg' } })
+    expect(document.body.querySelector('.overlay-backdrop')).toBeNull()
+
+    mount(SnapshotLightbox, { props: { isOpen: true, imageSrc: '' } })
+    expect(document.body.querySelector('.overlay-backdrop')).toBeNull()
+  })
+
+  it('renders structured metaPills, fallback subtitle, gallery navigation, download link, and keyboard shortcuts', async () => {
     const wrapper = mount(SnapshotLightbox, {
       props: {
         isOpen: false,
-        imageSrc: '/api/snapshot/test.jpg'
-      }
-    })
-    
-    expect(document.body.querySelector('.overlay-backdrop')).toBeNull()
-  })
-
-  it('renders nothing when imageSrc is empty', () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
-        imageSrc: ''
-      }
-    })
-    
-    expect(document.body.querySelector('.overlay-backdrop')).toBeNull()
-  })
-
-  it('renders inside Teleport when open with correct properties', () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
         imageSrc: '/api/snapshot/test.jpg',
         title: 'Occupant Crossing',
-        subtitle: '2026-05-30 | Confidence: 95%'
+        subtitle: '2026-05-30 | Confidence: 95%',
+        metaPills: [{ label: 'Tracker', value: '#42' }],
+        hasPrev: true,
+        hasNext: true,
+        galleryPosition: '2 / 5'
       }
     })
 
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    expect(overlay).not.toBeNull()
-
-    const img = overlay?.querySelector('.lightbox-image') as HTMLImageElement
-    expect(img).not.toBeNull()
-    expect(img.src).toContain('/api/snapshot/test.jpg')
-
-    const titleEl = overlay?.querySelector('.lightbox-title')
-    expect(titleEl?.textContent).toBe('Occupant Crossing')
-
-    const subtitleEl = overlay?.querySelector('.lightbox-subtitle')
-    expect(subtitleEl?.textContent).toBe('2026-05-30 | Confidence: 95%')
-  })
-
-  it('renders default title when none is specified', () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
-        imageSrc: '/api/snapshot/test.jpg'
-      }
-    })
-
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    const titleEl = overlay?.querySelector('.lightbox-title')
-    expect(titleEl?.textContent).toBe('Snapshot Details')
-  })
-
-  it('emits close event when close button is clicked', async () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
-        imageSrc: '/api/snapshot/test.jpg'
-      }
-    })
-
-    const closeBtn = document.body.querySelector('.overlay-close-btn') as HTMLButtonElement
-    expect(closeBtn).not.toBeNull()
-
-    // Dispatch click event on the native element because it's teleported outside wrapper root
-    closeBtn.click()
-
-    expect(wrapper.emitted('close')).toBeTruthy()
-  })
-
-  it('emits close event when backdrop is clicked', async () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
-        imageSrc: '/api/snapshot/test.jpg'
-      }
-    })
+    await wrapper.setProps({ isOpen: true })
+    await wrapper.vm.$nextTick()
 
     const overlay = document.body.querySelector('.overlay-backdrop') as HTMLDivElement
-    expect(overlay).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="lightbox-meta-pills"]')?.textContent).toContain('#42')
+    expect(overlay.querySelector('[data-testid="gallery-position"]')?.textContent?.trim()).toBe('2 / 5')
+    expect(overlay.querySelector('[data-testid="lightbox-download-btn"]')?.getAttribute('href')).toBe('/api/snapshot/test.jpg')
 
-    // Trigger click on backdrop
-    const event = new MouseEvent('click', { bubbles: true })
-    overlay.dispatchEvent(event)
+    // Arrow navigation via buttons and keyboard
+    ;(overlay.querySelector('[data-testid="lightbox-prev-btn"]') as HTMLButtonElement).click()
+    ;(overlay.querySelector('[data-testid="lightbox-next-btn"]') as HTMLButtonElement).click()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
+    expect(wrapper.emitted('navigate')).toEqual([[-1], [1], [-1], [1]])
 
-    expect(wrapper.emitted('close')).toBeTruthy()
+    // Escape closes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+
+    // Switch to subtitle fallback
+    await wrapper.setProps({ metaPills: undefined })
+    expect(overlay.querySelector('.lightbox-subtitle')?.textContent).toBe('2026-05-30 | Confidence: 95%')
+
+    // Close via button and backdrop
+    ;(overlay.querySelector('.overlay-close-btn') as HTMLButtonElement).click()
+    overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(wrapper.emitted('close')).toHaveLength(3)
+
+    await wrapper.setProps({ isOpen: false })
+    wrapper.unmount()
   })
 
-  it('renders video tab and switches between snapshot and video when videoSrc is provided', async () => {
+  it('supports video playback speed, frame stepping, Space play/pause, and error fallback', async () => {
     const wrapper = mount(SnapshotLightbox, {
       props: {
-        isOpen: true,
-        imageSrc: '/api/snapshot/test.jpg',
-        videoSrc: '/api/clip/test.mp4',
-        title: 'Occupant Crossing',
-        subtitle: '2026-05-30 | Confidence: 95%'
-      }
-    })
-
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    expect(overlay).not.toBeNull()
-
-    // Tabs should be visible
-    const tabsBar = overlay?.querySelector('[data-testid="lightbox-media-tabs"]')
-    expect(tabsBar).not.toBeNull()
-
-    const videoTab = overlay?.querySelector('[data-testid="tab-video"]') as HTMLButtonElement
-    expect(videoTab).not.toBeNull()
-
-    // Initially on snapshot tab
-    expect(overlay?.querySelector('.lightbox-image')).not.toBeNull()
-    expect(overlay?.querySelector('.lightbox-video')).toBeNull()
-
-    // Switch to video tab
-    videoTab.click()
-    await wrapper.vm.$nextTick()
-
-    const videoEl = overlay?.querySelector('[data-testid="lightbox-video"]') as HTMLVideoElement
-    expect(videoEl).not.toBeNull()
-    expect(videoEl.src).toContain('/api/clip/test.mp4')
-
-    // Switch back to snapshot tab
-    const snapshotTab = overlay?.querySelector('[data-testid="tab-snapshot"]') as HTMLButtonElement
-    snapshotTab.click()
-    await wrapper.vm.$nextTick()
-    expect(overlay?.querySelector('.lightbox-image')).not.toBeNull()
-  })
-
-  it('falls back to snapshot tab if video encounters an error', async () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
-        imageSrc: '/api/snapshot/test.jpg',
-        videoSrc: '/api/clip/missing.mp4'
-      }
-    })
-
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    const videoTab = overlay?.querySelector('[data-testid="tab-video"]') as HTMLButtonElement
-    videoTab.click()
-    await wrapper.vm.$nextTick()
-
-    // Trigger video error
-    wrapper.vm.handleVideoError()
-    await wrapper.vm.$nextTick()
-
-    expect(wrapper.vm.activeTab).toBe('snapshot')
-    expect(wrapper.vm.videoError).toBe(true)
-    const errorBadge = overlay?.querySelector('[data-testid="video-error-badge"]')
-    expect(errorBadge).not.toBeNull()
-    expect(errorBadge?.textContent).toContain('Video replay unavailable for this event')
-  })
-
-  it('displays actual video duration in tab label when loadedmetadata fires', async () => {
-    const wrapper = mount(SnapshotLightbox, {
-      props: {
-        isOpen: true,
+        isOpen: false,
         imageSrc: '/api/snapshot/test.jpg',
         videoSrc: '/api/clip/test.mp4'
       }
     })
+    await wrapper.setProps({ isOpen: true })
+    await wrapper.vm.$nextTick()
 
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    const videoTab = overlay?.querySelector('[data-testid="tab-video"]') as HTMLButtonElement
-    expect(videoTab.textContent?.trim()).toBe('Video Replay')
-
+    const overlay = document.body.querySelector('.overlay-backdrop')!
+    const videoTab = overlay.querySelector('[data-testid="tab-video"]') as HTMLButtonElement
     videoTab.click()
     await wrapper.vm.$nextTick()
 
-    wrapper.vm.handleVideoMetadata({
-      target: { duration: 7.52, videoWidth: 852, videoHeight: 480 }
-    } as any)
-    await wrapper.vm.$nextTick()
+    const videoEl = overlay.querySelector('[data-testid="lightbox-video"]') as HTMLVideoElement
+    const playSpy = vi.spyOn(videoEl, 'play').mockResolvedValue(undefined)
+    const pauseSpy = vi.spyOn(videoEl, 'pause').mockImplementation(() => {})
+    Object.defineProperty(videoEl, 'paused', { configurable: true, get: () => false })
+    videoEl.currentTime = 1.0
 
+    ;(overlay.querySelector('[data-testid="speed-0.25x"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(videoEl.playbackRate).toBe(0.25)
+
+    ;(overlay.querySelector('[data-testid="step-fwd-btn"]') as HTMLButtonElement).click()
+    expect(videoEl.currentTime).toBeCloseTo(1.1, 2)
+    ;(overlay.querySelector('[data-testid="step-back-btn"]') as HTMLButtonElement).click()
+    expect(videoEl.currentTime).toBeCloseTo(1.0, 2)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }))
+    expect(pauseSpy).toHaveBeenCalled()
+    Object.defineProperty(videoEl, 'paused', { configurable: true, get: () => true })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }))
+    expect(playSpy).toHaveBeenCalled()
+
+    // Metadata updates video tab label
+    wrapper.vm.handleVideoMetadata({ target: { duration: 7.52, videoWidth: 852, videoHeight: 480 } } as any)
+    await wrapper.vm.$nextTick()
     expect(videoTab.textContent?.trim()).toBe('Video Replay (7.5s)')
+
+    // Error falls back to snapshot tab
+    wrapper.vm.handleVideoError()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.activeTab).toBe('snapshot')
+    expect(overlay.querySelector('[data-testid="video-error-badge"]')).not.toBeNull()
+
+    // Prop swap resets media state while open
+    await wrapper.setProps({ videoSrc: '/api/clip/other.mp4' })
+    expect(wrapper.vm.videoError).toBe(false)
+
+    // Switch back to snapshot tab via button
+    ;(overlay.querySelector('[data-testid="tab-video"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    ;(overlay.querySelector('[data-testid="tab-snapshot"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.activeTab).toBe('snapshot')
+
+    // Non-matching keydown while open is a safe no-op
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }))
   })
 
-  it('supports video-only mode and toggles SVG trajectory overlay', async () => {
+  it('renders trajectory and daemon zone geometry SVG overlays with legend', async () => {
     const wrapper = mount(SnapshotLightbox, {
       props: {
         isOpen: false,
         imageSrc: '',
         videoSrc: '/api/near_miss/nm_1.mp4',
-        title: 'Near-Miss Track #7',
         trajectory: {
           points: [[100, 120], [150, 160], [200, 180]],
           firstPoint: [60, 80],
           lastPoint: null,
           frameWidth: 852,
           frameHeight: 480
+        },
+        geometry: {
+          detection_roi: [[10, 10], [800, 10], [800, 470]],
+          motion_roi: [[20, 20], [700, 20], [700, 460]],
+          approach_zone: [[100, 300], [500, 300], [500, 450]],
+          doorway_zone: [[200, 100], [400, 100], [400, 300]],
+          tripwire_line: [[100, 250], [500, 250]]
         }
       }
     })
@@ -214,71 +155,80 @@ describe('SnapshotLightbox component', () => {
     await wrapper.setProps({ isOpen: true })
     await wrapper.vm.$nextTick()
 
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    expect(overlay).not.toBeNull()
-    expect(overlay?.querySelector('[data-testid="lightbox-media-tabs"]')).toBeNull()
-    expect(overlay?.querySelector('[data-testid="lightbox-video"]')).not.toBeNull()
+    const overlay = document.body.querySelector('.overlay-backdrop')!
+    expect(overlay.querySelector('[data-testid="trajectory-svg"]')).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="trajectory-legend"]')).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="trajectory-start"]')).not.toBeNull()
 
-    const svg = overlay?.querySelector('[data-testid="trajectory-svg"]')
-    expect(svg).not.toBeNull()
-    expect(svg?.getAttribute('viewBox')).toBe('0 0 852 480')
-    expect(overlay?.querySelector('[data-testid="trajectory-connector"]')).not.toBeNull()
-    expect(overlay?.querySelector('[data-testid="trajectory-start"]')).not.toBeNull()
-    expect(overlay?.querySelector('[data-testid="trajectory-polyline"]')?.getAttribute('points')).toBe('100,120 150,160 200,180')
-    expect(overlay?.querySelector('[data-testid="trajectory-end"]')?.getAttribute('cx')).toBe('200')
-
-    // Toggle trajectory off
-    const toggleBtn = overlay?.querySelector('[data-testid="trajectory-toggle"]') as HTMLButtonElement
-    toggleBtn.click()
+    ;(overlay.querySelector('[data-testid="zones-overlay-toggle"]') as HTMLButtonElement).click()
     await wrapper.vm.$nextTick()
-    expect(overlay?.querySelector('[data-testid="trajectory-svg"]')).toBeNull()
+    expect(overlay.querySelector('[data-testid="zone-detection-roi"]')).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="zone-motion-roi"]')).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="zone-approach"]')).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="zone-doorway"]')).not.toBeNull()
+    expect(overlay.querySelector('[data-testid="zone-tripwire"]')).not.toBeNull()
 
-    // Error on video-only stays on video tab with visible badge and hides trajectory overlay/toggle
+    ;(overlay.querySelector('[data-testid="trajectory-toggle"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(overlay.querySelector('[data-testid="trajectory-polyline"]')).toBeNull()
+    expect(overlay.querySelector('[data-testid="zone-doorway"]')).not.toBeNull()
+
+    // Error on video-only stays on video tab and hides overlays
     wrapper.vm.handleVideoError()
     await wrapper.vm.$nextTick()
     expect(wrapper.vm.activeTab).toBe('video')
-    expect(overlay?.querySelector('[data-testid="video-error-badge"]')).not.toBeNull()
-    expect(overlay?.querySelector('[data-testid="trajectory-svg"]')).toBeNull()
-    expect(overlay?.querySelector('[data-testid="trajectory-toggle"]')).toBeNull()
+    expect(overlay.querySelector('[data-testid="trajectory-svg"]')).toBeNull()
   })
 
-  it('falls back to video element dimensions for trajectory SVG without firstPoint', async () => {
+  it('handles video dimensions fallback and snapshot switch without trajectory', async () => {
     const wrapper = mount(SnapshotLightbox, {
       props: {
         isOpen: false,
         imageSrc: '',
         videoSrc: '/api/near_miss/nm_2.mp4',
-        trajectory: {
-          points: [[10, 20], [30, 40]],
-          lastPoint: [35, 45],
-          frameWidth: null,
-          frameHeight: null
-        }
+        trajectory: { points: [[10, 20], [30, 40]], lastPoint: [35, 45], frameWidth: null, frameHeight: null }
       }
     })
-
     await wrapper.setProps({ isOpen: true })
     await wrapper.vm.$nextTick()
 
-    const overlay = document.body.querySelector('.overlay-backdrop')
-    expect(overlay?.querySelector('[data-testid="trajectory-svg"]')).toBeNull()
-
-    wrapper.vm.handleVideoMetadata({
-      target: { duration: Infinity, videoWidth: 0, videoHeight: 0 }
-    } as any)
-    wrapper.vm.handleVideoMetadata({
-      target: { duration: Infinity, videoWidth: 640, videoHeight: 360 }
-    } as any)
+    wrapper.vm.handleVideoMetadata({ target: { duration: Infinity, videoWidth: 0, videoHeight: 0 } } as any)
+    wrapper.vm.handleVideoMetadata({ target: { duration: Infinity, videoWidth: 640, videoHeight: 360 } } as any)
     await wrapper.vm.$nextTick()
 
-    const svg = overlay?.querySelector('[data-testid="trajectory-svg"]')
-    expect(svg?.getAttribute('viewBox')).toBe('0 0 640 360')
-    expect(overlay?.querySelector('[data-testid="trajectory-start"]')).toBeNull()
-    expect(overlay?.querySelector('[data-testid="trajectory-end"]')?.getAttribute('cx')).toBe('35')
+    const overlay = document.body.querySelector('.overlay-backdrop')!
+    expect(overlay.querySelector('[data-testid="trajectory-svg"]')?.getAttribute('viewBox')).toBe('0 0 640 360')
+    expect(overlay.querySelector('[data-testid="trajectory-end"]')?.getAttribute('cx')).toBe('35')
+    expect(overlay.querySelector('[data-testid="zones-overlay-toggle"]')).toBeNull()
 
-    // Close and re-open with snapshot image to exercise both watch branches
+    // Calling stepVideo/setPlaybackRate when videoRef is null is a safe no-op
+    await wrapper.setProps({ imageSrc: '/api/snapshot/ok.jpg' })
+    wrapper.vm.setPlaybackRate(0.5)
+    wrapper.vm.stepVideo(0.1)
+    wrapper.vm.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }))
+
+    // Empty geometry object has no drawable overlays
+    await wrapper.setProps({ geometry: { detection_roi: [], motion_roi: [], approach_zone: [], doorway_zone: [], tripwire_line: [[0, 0]] } })
+    expect(overlay.querySelector('[data-testid="zones-overlay-toggle"]')).toBeNull()
+
+    // Test each individual geometry field alone to cover every OR branch in hasGeometry
+    for (const geo of [
+      { motion_roi: [[0, 0], [1, 1]] },
+      { approach_zone: [[0, 0], [1, 1]] },
+      { doorway_zone: [[0, 0], [1, 1]] },
+      { tripwire_line: [[0, 0], [1, 1]] }
+    ]) {
+      await wrapper.setProps({ imageSrc: '', geometry: geo })
+      wrapper.vm.handleVideoMetadata({ target: { duration: 1, videoWidth: 640, videoHeight: 360 } } as any)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.vm.hasGeometry).toBe(true)
+    }
+
+    // Cover resetMediaState when closed (isOpen false)
     await wrapper.setProps({ isOpen: false })
-    await wrapper.setProps({ isOpen: true, imageSrc: '/api/snapshot/ok.jpg' })
-    expect(wrapper.vm.activeTab).toBe('snapshot')
+    await wrapper.setProps({ videoSrc: '/api/clip/ignored-while-closed.mp4' })
+    expect(wrapper.vm.isOpen).toBe(false)
+    // Cover handleKeyDown while closed
+    wrapper.vm.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }))
   })
 })

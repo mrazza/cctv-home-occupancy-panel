@@ -17,15 +17,22 @@ export default defineNuxtConfig({
       ],
       link: [
         { rel: 'icon', type: 'image/x-icon', href: '/favicon.ico' },
-        { rel: 'icon', type: 'image/png', href: '/favicon.png' }
+        { rel: 'icon', type: 'image/png', href: '/favicon.png' },
+        { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
+        { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
+        {
+          rel: 'stylesheet',
+          href: 'https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap'
+        }
       ]
     }
   },
 
   // Runtime configuration — override via NUXT_* env vars at runtime
-  // (e.g. NUXT_API_BASE_URL, NUXT_PUBLIC_PANEL_TITLE, NUXT_PUBLIC_CCTV_REFRESH_INTERVAL)
+  // (e.g. NUXT_API_BASE_URL, NUXT_API_TOKEN, NUXT_PUBLIC_PANEL_TITLE, NUXT_PUBLIC_CCTV_REFRESH_INTERVAL)
   runtimeConfig: {
     apiBaseUrl: 'http://localhost:8000',
+    apiToken: '',
     public: {
       panelTitle: 'CCTV OCCUPANCY PANEL',
       cctvRefreshInterval: 2000,

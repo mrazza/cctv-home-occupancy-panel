@@ -1,659 +1,558 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount } from '@vue/test-utils'
+import App from '../app/app.vue'
+import EventTimeline from '../app/components/EventTimeline.vue'
+
+class MockEventSource {
+  static instances: MockEventSource[] = []
+  onopen: (() => void) | null = null
+  onerror: (() => void) | null = null
+  listeners: Record<string, ((evt: MessageEvent) => void)[]> = {}
+  closed = false
+
+  constructor(public url: string) {
+    MockEventSource.instances.push(this)
+  }
+
+  addEventListener(type: string, cb: (evt: MessageEvent) => void) {
+    this.listeners[type] = this.listeners[type] || []
+    this.listeners[type].push(cb)
+  }
+
+  emit(type: string, data: any) {
+    const evt = { data: typeof data === 'string' ? data : JSON.stringify(data) } as MessageEvent
+    for (const cb of this.listeners[type] || []) {
+      cb(evt)
+    }
+  }
+
+  close() {
+    this.closed = true
+  }
+}
 
 const mockConfigState = {
-  shouldThrow: false,
   panelTitle: 'CCTV OCCUPANCY PANEL',
   statusPollInterval: undefined as number | undefined,
   eventsPollInterval: undefined as number | undefined
 }
 
-import { mount } from '@vue/test-utils'
-import App from '../app/app.vue'
-import EventTimeline from '../app/components/EventTimeline.vue'
+function makeResponse(data: any, ok = true, status = 200, headersMap: Record<string, string> = {}) {
+  return Promise.resolve({
+    ok,
+    status,
+    statusText: ok ? 'OK' : 'Error',
+    headers: { get: (k: string) => headersMap[k] ?? null },
+    json: () => Promise.resolve(data)
+  })
+}
 
 describe('App central layout and state coordinator', () => {
   let fetchMock: any
+  const OriginalEventSource = (globalThis as any).EventSource
+  const originalLocalStorage = (globalThis as any).localStorage
+  let store: Map<string, string>
+  let mountedWrappers: any[] = []
+
+  const mountApp = () => {
+    const w = mount(App)
+    mountedWrappers.push(w)
+    return w
+  }
 
   beforeEach(() => {
+    mountedWrappers = []
     document.body.innerHTML = ''
+    store = new Map()
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v) },
+        removeItem: (k: string) => { store.delete(k) },
+        clear: () => { store.clear() },
+        key: () => null,
+        get length() { return store.size }
+      }
+    })
     vi.useFakeTimers()
     fetchMock = vi.fn()
     global.fetch = fetchMock
-    mockConfigState.shouldThrow = false
+    MockEventSource.instances = []
+    ;(globalThis as any).EventSource = MockEventSource
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, writable: true, value: null })
+
     mockConfigState.panelTitle = 'CCTV OCCUPANCY PANEL'
     mockConfigState.statusPollInterval = undefined
     mockConfigState.eventsPollInterval = undefined
 
-    // Mock useRuntimeConfig on globalThis to bypass Nuxt's ESM mock limitations in test environment
-    ;(globalThis as any).useRuntimeConfig = () => {
-      if (mockConfigState.shouldThrow) {
-        throw new Error('Mock runtime config error')
+    ;(globalThis as any).useRuntimeConfig = () => ({
+      public: {
+        panelTitle: mockConfigState.panelTitle,
+        statusPollInterval: mockConfigState.statusPollInterval,
+        eventsPollInterval: mockConfigState.eventsPollInterval
       }
-      return {
-        public: {
-          panelTitle: mockConfigState.panelTitle,
-          statusPollInterval: mockConfigState.statusPollInterval,
-          eventsPollInterval: mockConfigState.eventsPollInterval
-        }
-      }
-    }
+    })
   })
 
   afterEach(() => {
+    for (const w of mountedWrappers) {
+      w.unmount()
+    }
+    mountedWrappers = []
     vi.restoreAllMocks()
     vi.useRealTimers()
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: originalLocalStorage })
+    ;(globalThis as any).EventSource = OriginalEventSource
     delete (globalThis as any).useRuntimeConfig
   })
 
-  it('fetches status and events on mount and starts polling', async () => {
-    const mockStatus = {
-      is_someone_home: true,
-      current_occupancy: 2,
-      system_state: 'ACTIVE',
-      last_updated: '2026-05-30T03:12:00Z',
-      last_processed_frame: '2026-05-30T03:13:00Z'
-    }
-
-    const mockEvents = [
-      {
-        id: 1,
-        event_type: 'ENTER',
-        tracker_id: 5,
-        confidence: 0.9,
-        timestamp: '2026-05-30T03:12:00Z',
-        snapshot_path: 'snapshots/crop_1.jpg'
-      }
-    ]
-
+  it('fetches status, config, events, stats on mount, supports SSE push, and cleans up', async () => {
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve(mockStatus)
+        return makeResponse({
+          is_someone_home: true,
+          current_occupancy: 2,
+          system_state: 'ACTIVE',
+          last_updated: '2026-12-19T18:00:00Z',
+          last_processed_frame: '2026-12-19T18:00:00Z',
+          crossing_mode: 'doorway_corridor',
+          daemon_version: '1.4.0',
+          uptime_seconds: 3660
+        })
+      }
+      if (url.includes('/api/config')) {
+        return makeResponse({
+          crossing_mode: 'doorway_corridor',
+          daemon_version: '1.4.0',
+          uptime_seconds: 3660,
+          thresholds: { low_light_luminance: 45 },
+          health: { storage_mb: { snapshots: 10.5, clips: 20.5, near_misses: 5 } }
+        })
+      }
+      if (url.includes('/api/stats')) {
+        return makeResponse({
+          window: '24h',
+          generated_at: '2026-12-19T18:00:00Z',
+          counts: { enter: 1, leave: 0, porch_visit: 0, inferred_enter: 0, force_reset: 0, near_miss: 0 },
+          occupancy_summary: { occupied_seconds: 100, vacant_seconds: 0, peak_occupancy: 2 },
+          segments: [],
+          hourly_buckets: []
         })
       }
       if (url.includes('/api/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve(mockEvents)
-        })
+        return makeResponse(
+          [{ id: 1, event_type: 'ENTER', timestamp: '2026-12-19T18:00:00Z' }],
+          true,
+          200,
+          { 'X-Total-Count': '42' }
+        )
       }
-      return Promise.reject(new Error('Unknown url'))
+      return makeResponse({})
     })
 
-    mockConfigState.panelTitle = undefined as any
-    const wrapper = mount(App)
-
-    // Wait for microtasks
+    const wrapper = mountApp()
     await vi.runOnlyPendingTimersAsync()
     await wrapper.vm.$nextTick()
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/status', expect.objectContaining({ signal: expect.any(AbortSignal) }))
-    expect(fetchMock).toHaveBeenCalledWith('/api/events?limit=10')
-    expect(wrapper.find('[data-testid="app-logo-title"]').text()).toBe('CCTV OCCUPANCY PANEL')
+    expect(wrapper.find('[data-testid="header-mode-chip"]').text()).toBe('Corridor')
+    expect(wrapper.find('[data-testid="header-version-chip"]').text()).toBe('v1.4.0')
+    expect(wrapper.vm.eventsTotalCount).toBe(42)
 
-    // Verify polling timers trigger subsequent fetches
+    // SSE connect and live events
+    const sse = MockEventSource.instances[0]!
+    sse.onopen?.()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="header-sse-chip"]').text()).toBe('SSE Live')
+
+    sse.emit('status', {
+      is_someone_home: false,
+      current_occupancy: 0,
+      system_state: 'IDLE',
+      last_updated: '2026-12-19T18:01:00Z',
+      last_processed_frame: '2026-12-19T18:01:00Z',
+      crossing_mode: 'dual_zone'
+    })
+    sse.emit('status', 'not-json')
+    sse.emit('activity', { id: 2, event_type: 'LEAVE', timestamp: '2026-12-19T18:01:00Z' })
+    sse.emit('activity', 'not-json')
+    sse.emit('near_miss', { meta_filename: 'nm_sse.json' })
+    sse.emit('near_miss', { meta_filename: 'nm_sse.json' })
+    sse.emit('near_miss', 'not-json')
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('[data-testid="header-mode-chip"]').text()).toBe('Dual-Zone')
+    expect(wrapper.vm.events[0].id).toBe(2)
+    expect(wrapper.vm.nearMisses[0].meta_filename).toBe('nm_sse.json')
+
+    // Diagnostics popover & Retry Now
+    await wrapper.find('[data-testid="connection-status-btn"]').trigger('click')
+    const pop = wrapper.find('[data-testid="diagnostics-popover"]')
+    expect(pop.text()).toContain('SSE Push')
+    expect(pop.text()).toContain('36.0 MB')
+    sse.onerror?.()
+    await wrapper.find('[data-testid="retry-connection-btn"]').trigger('click')
+    await vi.runOnlyPendingTimersAsync()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="diagnostics-popover"]').exists()).toBe(false)
+
+    // Cover empty storage_mb fallback and partial storage_mb fields
+    wrapper.vm.daemonConfig = { health: { storage_mb: {} } }
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.storageTotalMb).toBe(0)
+    wrapper.vm.daemonConfig = null
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.storageTotalMb).toBeNull()
+
+    // Alerts toggle & fullscreen toggle
+    await wrapper.find('[data-testid="alerts-toggle-btn"]').trigger('click')
+    expect(wrapper.vm.alertsEnabled).toBe(true)
+
+    const reqFs = vi.fn().mockResolvedValue(undefined)
+    const exitFs = vi.fn().mockResolvedValue(undefined)
+    ;(document.documentElement as any).requestFullscreen = reqFs
+    ;(document as any).exitFullscreen = exitFs
+    await wrapper.find('[data-testid="fullscreen-toggle-btn"]').trigger('click')
+    expect(reqFs).toHaveBeenCalled()
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, writable: true, value: document.documentElement })
+    await wrapper.find('[data-testid="fullscreen-toggle-btn"]').trigger('click')
+    expect(exitFs).toHaveBeenCalled()
+
+    // Visibility change throttling
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
     fetchMock.mockClear()
-    
-    // Advance status poll timer (3s)
-    await vi.advanceTimersByTimeAsync(3000)
-    expect(fetchMock).toHaveBeenCalledWith('/api/status', expect.objectContaining({ signal: expect.any(AbortSignal) }))
-
-    fetchMock.mockClear()
-    
-    // Advance events poll timer (5s)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(fetchMock).toHaveBeenCalledWith('/api/events?limit=10')
-  })
-
-  it('handles status and events fetch failure gracefully', async () => {
-    fetchMock.mockRejectedValue(new Error('Network error'))
-
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    const wrapper = mount(App)
-
-    await vi.runOnlyPendingTimersAsync()
-    await wrapper.vm.$nextTick()
-
-    // Verify status has fallback OFFLINE values on load failure
-    expect(wrapper.vm.status.system_state).toBe('OFFLINE')
-    expect(consoleSpy).toHaveBeenCalled()
-    
-    consoleSpy.mockRestore()
-  })
-
-  it('handles status and events fetch failure with non-ok response gracefully', async () => {
-    fetchMock.mockResolvedValue({
-      ok: false,
-      status: 500
-    })
-
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-    const wrapper = mount(App)
-
-    await vi.runOnlyPendingTimersAsync()
-    await wrapper.vm.$nextTick()
-
-    // Verify status fallback
-    expect(wrapper.vm.status.system_state).toBe('OFFLINE')
-    expect(consoleSpy).toHaveBeenCalled()
-
-    consoleSpy.mockRestore()
-  })
-
-  it('successfully triggers manual presence reconciliation', async () => {
-    fetchMock.mockImplementation((url: string, options?: any) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            is_someone_home: false,
-            current_occupancy: 0,
-            system_state: 'IDLE',
-            last_updated: '',
-            last_processed_frame: ''
-          })
-        })
-      }
-      if (url.includes('/api/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([])
-        })
-      }
-      if (url.includes('/api/reset') && options?.method === 'POST') {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            status: 'success',
-            message: 'Presence state manually reset',
-            event_id: 42
-          })
-        })
-      }
-      return Promise.reject(new Error('Unknown url'))
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-    await wrapper.vm.$nextTick()
-
-    // Trigger handleReconcile
-    const payload = { is_someone_home: true, current_occupancy: 2 }
-    await wrapper.vm.handleReconcile(payload)
-
-    expect(fetchMock).toHaveBeenCalledWith('/api/reset', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }))
-
-    // Success toast should be added
-    expect(wrapper.vm.toasts).toHaveLength(1)
-    expect(wrapper.vm.toasts[0].message).toBe('Presence state manually reconciled.')
-    expect(wrapper.vm.toasts[0].type).toBe('success')
-
-    // Toast automatically dismissed after 5s
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(wrapper.vm.toasts).toHaveLength(0)
-  })
-
-  it('handles manual presence reconciliation connection error', async () => {
-    fetchMock.mockImplementation((url: string, options?: any) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({})
-        })
-      }
-      if (url.includes('/api/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([])
-        })
-      }
-      if (url.includes('/api/reset')) {
-        return Promise.resolve({
-          ok: false,
-          statusText: 'Internal Server Error'
-        })
-      }
-      return Promise.reject(new Error('Unknown url'))
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-
-    await wrapper.vm.handleReconcile({ is_someone_home: false, current_occupancy: 0 })
-
-    expect(wrapper.vm.toasts).toHaveLength(1)
-    expect(wrapper.vm.toasts[0].message).toContain('Failed to reconcile state')
-    expect(wrapper.vm.toasts[0].type).toBe('error')
-  })
-
-  it('handles manual presence reconciliation logical error', async () => {
-    fetchMock.mockImplementation((url: string, options?: any) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({})
-        })
-      }
-      if (url.includes('/api/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([])
-        })
-      }
-      if (url.includes('/api/reset')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            status: 'error'
-          })
-        })
-      }
-      return Promise.reject(new Error('Unknown url'))
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-
-    await wrapper.vm.handleReconcile({ is_someone_home: false, current_occupancy: 0 })
-
-    expect(wrapper.vm.toasts).toHaveLength(1)
-    expect(wrapper.vm.toasts[0].message).toContain('Operation failed')
-    expect(wrapper.vm.toasts[0].type).toBe('error')
-  })
-
-  it('coordinates toast dismissal and snapshot lightboxes', async () => {
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve([])
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-
-    // Test Toast Dismiss
-    wrapper.vm.addToast('Click to close', 'info')
-    expect(wrapper.vm.toasts).toHaveLength(1)
-    const toastId = wrapper.vm.toasts[0].id
-
-    wrapper.vm.dismissToast(toastId)
-    expect(wrapper.vm.toasts).toHaveLength(0)
-
-    // Test Lightbox coordination (with and without imageSrc)
-    expect(wrapper.vm.lightbox.isOpen).toBe(false)
-    
-    const details = {
-      imageSrc: '/api/snapshot/1.jpg',
-      title: 'Occupant Crossing',
-      subtitle: '2026-05-30'
-    }
-
-    wrapper.vm.openLightbox(details)
-    expect(wrapper.vm.lightbox.isOpen).toBe(true)
-    expect(wrapper.vm.lightbox.imageSrc).toBe('/api/snapshot/1.jpg')
-
-    wrapper.vm.openLightbox({
-      videoSrc: '/api/near_miss/nm_1.mp4',
-      title: 'Near-Miss',
-      subtitle: 'Test'
-    })
-    expect(wrapper.vm.lightbox.imageSrc).toBe('')
-    expect(wrapper.vm.lightbox.videoSrc).toBe('/api/near_miss/nm_1.mp4')
-
-    wrapper.vm.closeLightbox()
-    expect(wrapper.vm.lightbox.isOpen).toBe(false)
-  })
-
-  it('clears pollers on unmount', () => {
-    const clearIntervalSpy = vi.spyOn(global, 'clearInterval')
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve([])
-    })
-
-    const wrapper = mount(App)
-    wrapper.unmount()
-
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(4)
-  })
-
-  it('renders custom panel title from runtimeConfig when available', () => {
-    mockConfigState.panelTitle = 'MY CUSTOM DASHBOARD'
-    mockConfigState.shouldThrow = false
-
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve([])
-    })
-
-    const wrapper = mount(App)
-    expect(wrapper.find('[data-testid="app-logo-title"]').text()).toBe('MY CUSTOM DASHBOARD')
-  })
-
-  it('triggers catch fallback when useRuntimeConfig throws inside app.vue', () => {
-    delete (globalThis as any).useRuntimeConfig
-
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve([])
-    })
-
-    const wrapper = mount(App)
-    expect(wrapper.find('[data-testid="app-logo-title"]').text()).toBe('CCTV OCCUPANCY PANEL')
-  })
-
-  it('updates the header status text and indicator based on system state', async () => {
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            is_someone_home: true,
-            current_occupancy: 1,
-            system_state: 'ACTIVE',
-            last_updated: '2026-05-30T03:12:00Z',
-            last_processed_frame: '2026-05-30T03:13:00Z'
-          })
-        })
-      }
-      if (url.includes('/api/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([])
-        })
-      }
-      return Promise.reject(new Error('Unknown url'))
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-    await wrapper.vm.$nextTick()
-
-    // Assert active/connected state
-    const indicator = wrapper.find('[data-testid="header-pulse-indicator"]')
-    const textSpan = wrapper.find('[data-testid="header-status-text"]')
-    expect(textSpan.text()).toBe('SYSTEM CONNECTED')
-    expect(indicator.classes()).toContain('indicator-online')
-    expect(indicator.classes()).not.toContain('indicator-offline')
-    expect(textSpan.classes()).not.toContain('status-offline')
-
-    // Now mock system state changing to OFFLINE
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            is_someone_home: false,
-            current_occupancy: 0,
-            system_state: 'OFFLINE',
-            last_updated: '2026-05-30T03:12:00Z',
-            last_processed_frame: '2026-05-30T03:13:00Z'
-          })
-        })
-      }
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve([])
-      })
-    })
-
-    // Advance status poll timer (3s) to trigger fetchStatus
-    await vi.advanceTimersByTimeAsync(3000)
-    await wrapper.vm.$nextTick()
-
-    expect(textSpan.text()).toBe('SYSTEM OFFLINE')
-    expect(indicator.classes()).toContain('indicator-offline')
-    expect(indicator.classes()).not.toContain('indicator-online')
-    expect(textSpan.classes()).toContain('status-offline')
-  })
-
-  it('increments eventsLimit and triggers fetchEvents on load-more event from EventTimeline', async () => {
-    const mockEvents = Array.from({ length: 10 }, (_, i) => ({
-      id: i + 1,
-      event_type: 'ENTER',
-      tracker_id: i,
-      confidence: 0.9,
-      timestamp: '2026-05-30T03:12:00.000Z',
-      snapshot_path: null
-    }))
-
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({})
-        })
-      }
-      if (url.includes('/api/events')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve(mockEvents)
-        })
-      }
-      return Promise.reject(new Error('Unknown url'))
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-    await wrapper.vm.$nextTick()
-
-    // Verify initial limit is 10
-    expect(wrapper.vm.eventsLimit).toBe(10)
-    expect(fetchMock).toHaveBeenCalledWith('/api/events?limit=10')
-
-    // Find the EventTimeline component and trigger its load-more event emitter
-    const timeline = wrapper.findComponent(EventTimeline)
-    await timeline.vm.$emit('load-more')
-    await wrapper.vm.$nextTick()
-
-    // Verify limit increments and calls fetch with limit 20
-    expect(wrapper.vm.eventsLimit).toBe(20)
-    expect(fetchMock).toHaveBeenCalledWith('/api/events?limit=20')
-  })
-
-  it('respects custom poll intervals configured via runtimeConfig', async () => {
-    mockConfigState.statusPollInterval = 6000
-    mockConfigState.eventsPollInterval = 8000
-
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve([])
-    })
-
-    const wrapper = mount(App)
-    await vi.runOnlyPendingTimersAsync()
-    await wrapper.vm.$nextTick()
-
-    expect(fetchMock).toHaveBeenCalledWith('/api/status', expect.objectContaining({ signal: expect.any(AbortSignal) }))
-    expect(fetchMock).toHaveBeenCalledWith('/api/events?limit=10')
-
-    fetchMock.mockClear()
-
-    // Fast-forward 3 seconds (original default status interval). Should not trigger.
-    await vi.advanceTimersByTimeAsync(3000)
+    await vi.advanceTimersByTimeAsync(6000)
     expect(fetchMock).not.toHaveBeenCalled()
 
-    // Fast-forward another 3 seconds (reaches 6000ms for status poll)
-    await vi.advanceTimersByTimeAsync(3000)
-    expect(fetchMock).toHaveBeenCalledWith('/api/status', expect.objectContaining({ signal: expect.any(AbortSignal) }))
-    expect(fetchMock).not.toHaveBeenCalledWith('/api/events?limit=10')
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.runOnlyPendingTimersAsync()
+    expect(fetchMock).toHaveBeenCalled()
 
-    fetchMock.mockClear()
-
-    // Fast-forward another 2 seconds (reaches 8000ms since start for events poll)
-    await vi.advanceTimersByTimeAsync(2000)
-    expect(fetchMock).toHaveBeenCalledWith('/api/events?limit=10')
+    wrapper.unmount()
   })
 
-  it('shows actionable offline diagnostics for HTTP 502, timeout, and network error with lastSuccessAt', async () => {
-    // 1. Initial successful poll sets lastSuccessAt
+  it('handles offline diagnostics, events polling guard/notifications, and optional stats/config failure', async () => {
+    delete (globalThis as any).EventSource
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
     fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            is_someone_home: true,
-            current_occupancy: 1,
-            system_state: 'IDLE',
-            last_updated: '2026-12-19T18:00:00Z',
-            last_processed_frame: '2026-12-19T18:00:00Z'
-          })
-        })
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+      if (url.includes('/api/status')) return makeResponse({ message: 'Daemon down' }, false, 502)
+      if (url.includes('/api/events')) return makeResponse([], false, 500)
+      if (url.includes('/api/stats')) return Promise.reject(new Error('offline'))
+      if (url.includes('/api/config')) return Promise.reject(new Error('offline'))
+      return makeResponse({})
     })
 
-    const wrapper = mount(App)
+    const wrapper = mountApp()
     await vi.runOnlyPendingTimersAsync()
     await wrapper.vm.$nextTick()
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').exists()).toBe(false)
 
-    // 2. HTTP 502 with JSON statusMessage
+    expect(wrapper.find('[data-testid="header-status-text"]').text()).toBe('SYSTEM OFFLINE')
+    expect(wrapper.find('[data-testid="offline-diagnostics"]').text()).toContain('HTTP 502')
+
+    // Cover empty statusText + unparseable JSON body + non-ok status fallback
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: false,
-          status: 502,
-          statusText: 'Bad Gateway',
-          json: () => Promise.resolve({ statusMessage: 'Daemon unreachable' })
-        })
+        return Promise.resolve({ ok: false, status: 503, statusText: '', json: () => Promise.reject(new Error('bad')) })
       }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+      return makeResponse({}, false, 404)
     })
     await vi.advanceTimersByTimeAsync(3000)
     await wrapper.vm.$nextTick()
-    const diag502 = wrapper.find('[data-testid="offline-diagnostics"]')
-    expect(diag502.text()).toContain('/api/status (HTTP 502)')
-    expect(diag502.text()).toContain('Last OK:')
-    expect(diag502.attributes('title')).toBe('Daemon unreachable')
+    expect(wrapper.find('[data-testid="offline-diagnostics"]').attributes('title')).toBe('HTTP 503')
 
-    // 3. HTTP 503 with JSON message fallback and empty statusText
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: false,
-          status: 503,
-          statusText: '',
-          json: () => Promise.resolve({ message: 'Service unavailable' })
-        })
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
-    })
-    await vi.advanceTimersByTimeAsync(3000)
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').attributes('title')).toBe('Service unavailable')
-
-    // 3b. HTTP 504 with unparseable body and empty statusText
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: false,
-          status: 504,
-          statusText: '',
-          json: () => Promise.reject(new Error('not json'))
-        })
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
-    })
-    await vi.advanceTimersByTimeAsync(3000)
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').attributes('title')).toBe('HTTP 504')
-
-    // 3c. HTTP 500 with empty JSON body
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.resolve({
-          ok: false,
-          status: 500,
-          statusText: 'Server Error',
-          json: () => Promise.resolve({})
-        })
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
-    })
-    await vi.advanceTimersByTimeAsync(3000)
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').attributes('title')).toBe('Server Error')
-
-    // 4. Timeout via AbortError (also exercises in-flight guard when next 3s tick fires)
+    // Timeout AbortError (also exercises fetchEvents timeout callback)
     fetchMock.mockImplementation((url: string, opts?: any) => {
-      if (url.includes('/api/status')) {
-        return new Promise((_resolve, reject) => {
+      if (url.includes('/api/status') || url.includes('/api/events')) {
+        return new Promise((_res, rej) => {
           opts.signal.addEventListener('abort', () => {
             const err = new Error('aborted')
             err.name = 'AbortError'
-            reject(err)
+            rej(err)
           })
         })
       }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
-    })
-    await vi.advanceTimersByTimeAsync(6000) // Starts request, hits in-flight guard, and triggers 5s AbortController timeout
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').text()).toContain('/api/status (Timeout)')
-
-    // 5. Generic network error without message (wait past any remaining timeout + next 3s poll)
-    fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/status')) {
-        return Promise.reject({})
-      }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+      return makeResponse({}, false, 404)
     })
     await vi.advanceTimersByTimeAsync(6000)
     await wrapper.vm.$nextTick()
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').text()).toContain('/api/status (Error)')
-    expect(wrapper.find('[data-testid="offline-diagnostics"]').attributes('title')).toBe('Network error')
-  })
+    expect(wrapper.find('[data-testid="offline-diagnostics"]').text()).toContain('Timeout')
 
-  it('handles fetchNearMisses success, 404, HTTP error, and network error', async () => {
+    // Generic network error
+    fetchMock.mockRejectedValue({})
+    await vi.advanceTimersByTimeAsync(6000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="offline-diagnostics"]').text()).toContain('Error')
+
+    // Recover online (sets lastSuccessAt so offlineDiagnosticsSummary includes Last OK)
     fetchMock.mockImplementation((url: string) => {
-      if (url.includes('/api/near_misses')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([{ meta_filename: 'nm.json' }])
+      if (url.includes('/api/status')) {
+        return makeResponse({
+          is_someone_home: true,
+          current_occupancy: 1,
+          system_state: 'IDLE',
+          last_updated: '2026-12-19T18:00:00Z',
+          last_processed_frame: '2026-12-19T18:00:00Z'
         })
       }
-      if (url.includes('/api/status')) {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ system_state: 'IDLE' }) })
+      if (url.includes('/api/events')) {
+        return makeResponse([{ id: 10, event_type: 'ENTER', timestamp: '2026-12-19T18:00:00Z' }])
       }
-      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+      return makeResponse({}, false, 404)
     })
-    const wrapper = mount(App)
+    await vi.advanceTimersByTimeAsync(5000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.isOffline).toBe(false)
+    expect(wrapper.vm.stats).toBeNull()
+
+    // Trigger offline again after lastSuccessAt is set
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 502))
+    await vi.advanceTimersByTimeAsync(3000)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="offline-diagnostics"]').text()).toContain('Last OK:')
+
+    // Trigger events timeout via timer to cover fetchEvents abort callback
+    fetchMock.mockImplementation((url: string, opts?: any) => {
+      if (url.includes('/api/events')) {
+        return new Promise((_res, rej) => {
+          opts.signal.addEventListener('abort', () => rej(new Error('timeout')))
+        })
+      }
+      return makeResponse({ is_someone_home: false, current_occupancy: 0, system_state: 'IDLE', last_updated: '', last_processed_frame: '' })
+    })
+    await vi.advanceTimersByTimeAsync(10000)
+
+    // Second events poll sees new event id 11
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/api/events')) {
+        return makeResponse([{ id: 11, event_type: 'LEAVE', timestamp: '2026-12-19T18:01:00Z' }])
+      }
+      return makeResponse({ is_someone_home: false, current_occupancy: 0, system_state: 'IDLE', last_updated: '', last_processed_frame: '' })
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.vm.events[0].id).toBe(11)
+
+    consoleSpy.mockRestore()
+  })
+
+  it('handles handleReconcile, handleQuickAdjust (+ 404 fallback + Undo + errors)', async () => {
+    delete (globalThis as any).EventSource
+    fetchMock.mockImplementation((url: string, opts?: any) => {
+      if (url.includes('/api/adjust')) {
+        return makeResponse({
+          status: 'success',
+          occupancy_status: {
+            is_someone_home: true,
+            current_occupancy: 3,
+            system_state: 'IDLE',
+            last_updated: '',
+            last_processed_frame: ''
+          }
+        })
+      }
+      if (url.includes('/api/reset') && opts?.method === 'POST') {
+        return makeResponse({ status: 'success' })
+      }
+      if (url.includes('/api/events')) return makeResponse([])
+      return makeResponse({ is_someone_home: true, current_occupancy: 2, system_state: 'IDLE', last_updated: '', last_processed_frame: '' })
+    })
+
+    const wrapper = mountApp()
     await vi.runOnlyPendingTimersAsync()
 
-    // Success
-    await wrapper.vm.fetchNearMisses()
-    expect(wrapper.vm.nearMisses).toEqual([{ meta_filename: 'nm.json' }])
-    expect(wrapper.vm.nearMissesUnavailable).toBe(false)
+    // Reconcile with reason
+    await wrapper.vm.handleReconcile({ is_someone_home: true, current_occupancy: 2, reason: 'Guest arrived' })
+    expect(wrapper.vm.toasts[0].message).toBe('Presence state manually reconciled.')
 
-    // 404 unavailable
-    fetchMock.mockResolvedValue({ ok: false, status: 404 })
+    // Reconcile error paths
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 500))
+    await wrapper.vm.handleReconcile({ is_someone_home: false, current_occupancy: 0 })
+    fetchMock.mockImplementationOnce(() => makeResponse({ status: 'error' }))
+    await wrapper.vm.handleReconcile({ is_someone_home: false, current_occupancy: 0 })
+
+    // Quick adjust +1 with Undo action
+    await wrapper.vm.handleQuickAdjust(1)
+    expect(wrapper.vm.status.current_occupancy).toBe(3)
+    const adjustToast = wrapper.vm.toasts.find((t: any) => t.action?.label === 'Undo')
+    expect(adjustToast).toBeTruthy()
+    await adjustToast.action.onClick()
+
+    // Quick adjust 404 fallback to /api/reset
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 404))
+    await wrapper.vm.handleQuickAdjust(-1)
+
+    // Quick adjust HTTP (empty statusText) & logical errors
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve({ ok: false, status: 500, statusText: '', headers: { get: () => null }, json: () => Promise.resolve({}) })
+    )
+    await wrapper.vm.handleQuickAdjust(1)
+    fetchMock.mockImplementationOnce(() => makeResponse({ status: 'error' }))
+    await wrapper.vm.handleQuickAdjust(1)
+    // Undo on -1 covers opposite branch of undoAction delta
+    await wrapper.vm.handleQuickAdjust(-1)
+    const undoRemove = wrapper.vm.toasts.find((t: any) => t.message === 'Removed 1 occupant.')
+    await undoRemove.action.onClick()
+
+    // Auto-dismiss toasts after 5s
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.vm.toasts).toHaveLength(0)
+  })
+
+  it('handles filters, near-miss pagination/label/delete, load-more cap, and lightbox gallery nav', async () => {
+    delete (globalThis as any).EventSource
+    fetchMock.mockImplementation((url: string, opts?: any) => {
+      if (url.includes('/api/near_misses') && opts?.method === 'POST') {
+        return makeResponse({ meta_filename: 'nm_1.json', label: 'true_enter' })
+      }
+      if (url.includes('/api/near_misses') && opts?.method === 'DELETE') {
+        return makeResponse({ status: 'deleted' })
+      }
+      if (url.includes('/api/near_misses')) {
+        return makeResponse([{ meta_filename: 'nm_1.json' }], true, 200, { 'X-Total-Count': '5' })
+      }
+      if (url.includes('/api/status')) {
+        return makeResponse({ is_someone_home: true, current_occupancy: 1, system_state: 'IDLE', near_miss_count: 2, last_updated: '', last_processed_frame: '' })
+      }
+      if (url.includes('/api/events')) return makeResponse([])
+      return makeResponse({}, false, 404)
+    })
+
+    const wrapper = mountApp()
+    await vi.runOnlyPendingTimersAsync()
+
+    // Server-backed filter
+    await wrapper.vm.setEventFilter('occupancy', true)
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('event_type=ENTER%2CLEAVE%2CINFERRED_ENTER'), expect.anything())
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('low_light_only=true'), expect.anything())
+
+    // Load more capped at 100
+    const timeline = wrapper.findComponent(EventTimeline)
+    wrapper.vm.eventsLimit = 95
+    await timeline.vm.$emit('load-more')
+    expect(wrapper.vm.eventsLimit).toBe(100)
+
+    // Near-misses fetch, append, 404, 500, network error
+    await wrapper.vm.fetchNearMisses(false)
+    expect(wrapper.vm.nearMissesTotalCount).toBe(5)
+    await wrapper.vm.fetchNearMisses(true)
+    expect(wrapper.vm.nearMisses).toHaveLength(2)
+
+    await wrapper.vm.labelNearMiss('nm_1.json', 'true_enter')
+    expect(wrapper.vm.nearMisses[0].label).toBe('true_enter')
+    // Non-matching item preserved cleanly
+    await wrapper.vm.labelNearMiss('missing.json', 'porch_visit')
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 500))
+    await wrapper.vm.labelNearMiss('nm_1.json', 'false_positive')
+
+    await wrapper.vm.deleteNearMiss('nm_1.json')
+    expect(wrapper.vm.status.near_miss_count).toBe(1)
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 500))
+    await wrapper.vm.deleteNearMiss('nm_1.json')
+
+    // Fetch near-misses without X-Total-Count header
+    fetchMock.mockImplementationOnce(() => makeResponse([{ meta_filename: 'nm_no_hdr.json' }]))
+    await wrapper.vm.fetchNearMisses()
+    expect(wrapper.vm.nearMissesTotalCount).toBe(1)
+
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 404))
     await wrapper.vm.fetchNearMisses()
     expect(wrapper.vm.nearMissesUnavailable).toBe(true)
-    expect(wrapper.vm.nearMisses).toEqual([])
 
-    // 500 error
-    fetchMock.mockResolvedValue({ ok: false, status: 500 })
+    fetchMock.mockImplementationOnce(() => makeResponse({}, false, 500))
     await wrapper.vm.fetchNearMisses()
     expect(wrapper.vm.nearMissesError).toBe('Failed to load near-misses (HTTP 500)')
 
-    // Network failure without message
-    fetchMock.mockRejectedValue({})
+    fetchMock.mockImplementationOnce(() => Promise.reject({}))
     await wrapper.vm.fetchNearMisses()
     expect(wrapper.vm.nearMissesError).toBe('Failed to load near-misses')
+
+    // Lightbox gallery navigation
+    const g = [
+      { imageSrc: '/api/snapshot/1.jpg', title: 'One', subtitle: 's1' },
+      { videoSrc: '/api/near_miss/2.mp4', title: 'Two', subtitle: 's2' }
+    ]
+    wrapper.vm.openLightbox(g[0], g, 0)
+    expect(wrapper.vm.galleryPosition).toBe('1 / 2')
+    wrapper.vm.navigateLightbox(-1) // Out-of-bounds ignored
+    expect(wrapper.vm.lightboxIndex).toBe(0)
+    wrapper.vm.navigateLightbox(1)
+    expect(wrapper.vm.lightboxIndex).toBe(1)
+    expect(wrapper.vm.lightbox.videoSrc).toBe('/api/near_miss/2.mp4')
+    wrapper.vm.closeLightbox()
+    expect(wrapper.vm.lightbox.isOpen).toBe(false)
+
+    // Single-item lightbox
+    wrapper.vm.openLightbox(g[0])
+    expect(wrapper.vm.galleryPosition).toBe('')
   })
 
-  it('caps eventsLimit at 100 when handleLoadMore is called repeatedly', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve([]) })
-    const wrapper = mount(App)
+  it('uses default config fallback when useRuntimeConfig is missing', async () => {
+    delete (globalThis as any).useRuntimeConfig
+    delete (globalThis as any).EventSource
+    fetchMock.mockImplementation(() => makeResponse([]))
+    const wrapper = mountApp()
+    expect(wrapper.find('[data-testid="app-logo-title"]').text()).toBe('CCTV OCCUPANCY PANEL')
+    expect(wrapper.find('[data-testid="header-mode-chip"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="header-version-chip"]').exists()).toBe(false)
+    // Open diagnostics popover with no latency, no lastSuccessAt, no uptime, no storage, no error
+    await wrapper.find('[data-testid="connection-status-btn"]').trigger('click')
+    const pop = wrapper.find('[data-testid="diagnostics-popover"]')
+    expect(pop.text()).toContain('HTTP Polling')
+    // Set offlineDiagnostics and retry to cover offlineDiagnostics banner inside popover
+    wrapper.vm.offlineDiagnostics = {
+      endpoint: '/api/status',
+      statusCode: 502,
+      message: 'Down',
+      isTimeout: false,
+      lastSuccessAt: null
+    }
+    await wrapper.vm.$nextTick()
+    expect(pop.text()).toContain('Down')
+    wrapper.unmount()
+  })
+
+  it('covers SSE-connected interval skips, hidden clock skip, and offline deleteNearMiss without count decrement', async () => {
+    fetchMock.mockImplementation((url: string, opts?: any) => {
+      if (url.includes('/api/near_misses') && opts?.method === 'DELETE') {
+        return makeResponse({ status: 'deleted' })
+      }
+      if (url.includes('/api/status')) {
+        return makeResponse({
+          is_someone_home: false,
+          current_occupancy: 0,
+          system_state: 'IDLE',
+          near_miss_count: 0,
+          last_updated: '',
+          last_processed_frame: ''
+        })
+      }
+      return makeResponse([])
+    })
+    const wrapper = mountApp()
     await vi.runOnlyPendingTimersAsync()
-    wrapper.vm.eventsLimit = 95
-    await wrapper.vm.handleLoadMore()
-    expect(wrapper.vm.eventsLimit).toBe(100)
+    const sse = MockEventSource.instances[0]!
+    sse.onopen?.()
+    fetchMock.mockClear()
+    // While SSE is connected, status/events poll intervals skip fetch
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(fetchMock).not.toHaveBeenCalled()
+    // Visibility return while SSE is connected does not reopen EventSource
+    const sseCount = MockEventSource.instances.length
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(MockEventSource.instances).toHaveLength(sseCount)
+    // Hidden clock tick skips update
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    await vi.advanceTimersByTimeAsync(1000)
+    // deleteNearMiss when near_miss_count is 0 does not decrement below 0
+    await wrapper.vm.deleteNearMiss('nm_zero.json')
+    expect(wrapper.vm.status.near_miss_count).toBe(0)
+    // retryConnection while SSE is connected skips connectSse
+    await wrapper.vm.retryConnection()
+    expect(MockEventSource.instances).toHaveLength(sseCount)
+    wrapper.unmount()
   })
 })

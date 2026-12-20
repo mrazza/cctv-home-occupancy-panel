@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ResetForm from '../../app/components/ResetForm.vue'
 
@@ -9,6 +9,7 @@ describe('ResetForm component', () => {
 
   afterEach(() => {
     document.body.innerHTML = ''
+    vi.restoreAllMocks()
   })
 
   it('renders correctly with default collapsed form', () => {
@@ -24,21 +25,44 @@ describe('ResetForm component', () => {
     expect(wrapper.find('[data-testid="presence-home-btn"]').classes()).toContain('active-home')
   })
 
-  it('collapses and expands form when header is clicked', async () => {
-    const wrapper = mount(ResetForm)
+  it('collapses and expands form and syncs fresh props on open', async () => {
+    const wrapper = mount(ResetForm, {
+      props: { initialIsHome: false, initialOccupantCount: 0 }
+    })
 
     const header = wrapper.find('[data-testid="collapse-toggle-btn"]')
-    
-    // Expand
     await header.trigger('click')
     expect(wrapper.vm.isExpanded).toBe(true)
 
-    // Collapse
+    // Props changing while expanded MUST NOT clobber user draft
+    await wrapper.find('[data-testid="presence-home-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('1')
+    await wrapper.setProps({ initialIsHome: false, initialOccupantCount: 4 })
+    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('1')
+
+    // Collapse syncs again on next prop update
     await header.trigger('click')
     expect(wrapper.vm.isExpanded).toBe(false)
+    await wrapper.setProps({ initialIsHome: true, initialOccupantCount: 5 })
+    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('5')
+
+    // Reopen and confirm modal open also protects draft from prop changes
+    await header.trigger('click')
+    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
+    await wrapper.setProps({ initialIsHome: false, initialOccupantCount: 0 })
+    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('5')
+    ;(document.body.querySelector('[data-testid="modal-cancel-btn"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+
+    // Collapse via toggle with modal open branch covered by closing above; verify summary fallback
+    wrapper.vm.isExpanded = false
+    wrapper.vm.showModal = true
+    await wrapper.setProps({ initialIsHome: true, initialOccupantCount: 2 })
+    expect(wrapper.vm.occupantCount).toBe(5)
+    wrapper.unmount()
   })
 
-  it('changes presence state when buttons are clicked', async () => {
+  it('enforces occupied count >= 1 when toggling presence buttons', async () => {
     const wrapper = mount(ResetForm, {
       props: {
         initialIsHome: true,
@@ -46,18 +70,16 @@ describe('ResetForm component', () => {
       }
     })
 
-    // Click Vacant
     await wrapper.find('[data-testid="presence-away-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="presence-away-btn"]').classes()).toContain('active-away')
-    expect(wrapper.find('[data-testid="presence-home-btn"]').classes()).not.toContain('active-home')
-    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('0') // Resets occupant count
+    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('0')
 
-    // Click Home
     await wrapper.find('[data-testid="presence-home-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="presence-home-btn"]').classes()).toContain('active-home')
+    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('1')
   })
 
-  it('supports incrementing and decrementing occupants count', async () => {
+  it('supports incrementing and decrementing occupants count with floor of 1 while occupied', async () => {
     const wrapper = mount(ResetForm, {
       props: {
         initialIsHome: true,
@@ -65,24 +87,29 @@ describe('ResetForm component', () => {
       }
     })
 
-    // Increment
     await wrapper.find('[data-testid="counter-inc-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('2')
 
-    // Decrement
     await wrapper.find('[data-testid="counter-dec-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('1')
 
-    // Decrement again
-    await wrapper.find('[data-testid="counter-dec-btn"]').trigger('click')
-    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('0')
-
-    // Decrementing at 0 should be disabled/blocked
-    const decBtn = wrapper.find('[data-testid="counter-dec-btn"]')
-    expect(decBtn.attributes()).toHaveProperty('disabled')
+    expect(wrapper.find('[data-testid="counter-dec-btn"]').attributes()).toHaveProperty('disabled')
   })
 
-  it('disables counter buttons when vacant is active', async () => {
+  it('shows offline note and disables controls when disabled prop is true', () => {
+    const wrapper = mount(ResetForm, {
+      props: {
+        initialIsHome: true,
+        initialOccupantCount: 2,
+        disabled: true
+      }
+    })
+
+    expect(wrapper.find('[data-testid="reset-offline-note"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="open-reconcile-modal-btn"]').attributes()).toHaveProperty('disabled')
+  })
+
+  it('disables counter buttons when vacant is active', () => {
     const wrapper = mount(ResetForm, {
       props: {
         initialIsHome: false,
@@ -95,7 +122,7 @@ describe('ResetForm component', () => {
     expect(wrapper.find('[data-testid="counter-dec-btn"]').attributes()).toHaveProperty('disabled')
   })
 
-  it('shows and hides confirmation modal dialog correctly', async () => {
+  it('shows delta summary, optional reason, confirms submit, and handles Escape/cancel/backdrop/X', async () => {
     const wrapper = mount(ResetForm, {
       props: {
         initialIsHome: true,
@@ -103,93 +130,69 @@ describe('ResetForm component', () => {
       }
     })
 
-    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
-
-    // Trigger Reconcile
-    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
-
-    const modal = document.body.querySelector('[data-testid="confirmation-modal"]')
-    expect(modal).not.toBeNull()
-
-    // Cancel modal
-    const cancelBtn = modal?.querySelector('[data-testid="modal-cancel-btn"]') as HTMLButtonElement
-    cancelBtn.click()
-    await wrapper.vm.$nextTick()
-
-    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
-  })
-
-  it('emits submit event when state override is confirmed inside modal', async () => {
-    const wrapper = mount(ResetForm, {
-      props: {
-        initialIsHome: true,
-        initialOccupantCount: 3
-      }
-    })
-
-    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
-
-    const modal = document.body.querySelector('[data-testid="confirmation-modal"]')
-    const confirmBtn = modal?.querySelector('[data-testid="modal-confirm-btn"]') as HTMLButtonElement
-    
-    confirmBtn.click()
-    await wrapper.vm.$nextTick()
-
-    expect(wrapper.emitted('submit')).toBeTruthy()
-    expect(wrapper.emitted('submit')?.[0]).toEqual([{
-      is_someone_home: true,
-      current_occupancy: 3
-    }])
-    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
-  })
-
-  it('closes modal when close "X" is clicked', async () => {
-    const wrapper = mount(ResetForm)
-
-    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
-
-    const modal = document.body.querySelector('[data-testid="confirmation-modal"]')
-    const closeX = modal?.querySelector('[data-testid="modal-close-x"]') as HTMLButtonElement
-    closeX.click()
-    await wrapper.vm.$nextTick()
-
-    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
-  })
-
-  it('updates form values when initial prop values change', async () => {
-    const wrapper = mount(ResetForm, {
-      props: {
-        initialIsHome: false,
-        initialOccupantCount: 0
-      }
-    })
-
-    await wrapper.setProps({
-      initialIsHome: true,
-      initialOccupantCount: 5
-    })
-
-    expect(wrapper.find('[data-testid="presence-home-btn"]').classes()).toContain('active-home')
-    expect(wrapper.find('[data-testid="counter-display"]').text()).toBe('5')
-  })
-
-  it('closes modal when backdrop is clicked', async () => {
-    const wrapper = mount(ResetForm)
-
+    await wrapper.find('[data-testid="collapse-toggle-btn"]').trigger('click')
+    await wrapper.find('[data-testid="reconcile-reason-input"]').setValue('  Two people entered together  ')
     await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
 
     const modal = document.body.querySelector('[data-testid="confirmation-modal"]') as HTMLDivElement
     expect(modal).not.toBeNull()
+    expect(modal.querySelector('[data-testid="reconcile-delta-summary"]')?.textContent).toContain('Occupied (2)')
+    expect(modal.querySelector('[data-testid="modal-reason-preview"]')?.textContent).toContain('Two people entered together')
 
-    // Trigger click on backdrop
-    const event = new MouseEvent('click', { bubbles: true })
-    modal.dispatchEvent(event)
+    // Non-Escape key ignored
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).not.toBeNull()
+
+    // Escape closes modal
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
+
+    // Reopen and confirm
+    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
+    const confirmBtn = document.body.querySelector('[data-testid="modal-confirm-btn"]') as HTMLButtonElement
+    confirmBtn.click()
     await wrapper.vm.$nextTick()
 
+    expect(wrapper.emitted('submit')?.[0]).toEqual([{
+      is_someone_home: true,
+      current_occupancy: 2,
+      reason: 'Two people entered together'
+    }])
+
+    // Vacant override without reason
+    await wrapper.find('[data-testid="presence-away-btn"]').trigger('click')
+    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
+    const cancelBtn = document.body.querySelector('[data-testid="modal-cancel-btn"]') as HTMLButtonElement
+    cancelBtn.click()
+    await wrapper.vm.$nextTick()
     expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
+
+    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
+    ;(document.body.querySelector('[data-testid="modal-close-x"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
+
+    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
+    ;(document.body.querySelector('[data-testid="confirmation-modal"]') as HTMLDivElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true })
+    )
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="confirmation-modal"]')).toBeNull()
+
+    await wrapper.find('[data-testid="open-reconcile-modal-btn"]').trigger('click')
+    ;(document.body.querySelector('[data-testid="modal-confirm-btn"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('submit')?.[1]).toEqual([{
+      is_someone_home: false,
+      current_occupancy: 0
+    }])
+
+    wrapper.unmount()
   })
 
-  it('ignores increment and decrement calls under incorrect states', () => {
+  it('ignores increment and decrement calls under invalid states', () => {
     const wrapper = mount(ResetForm, {
       props: {
         initialIsHome: false,
@@ -197,15 +200,10 @@ describe('ResetForm component', () => {
       }
     })
 
-    // Try to increment when vacant
     wrapper.vm.increment()
     expect(wrapper.vm.occupantCount).toBe(0)
-
-    // Try to decrement when vacant
     wrapper.vm.decrement()
     expect(wrapper.vm.occupantCount).toBe(0)
-
-    // Change to home but count = 0, then try to decrement
     wrapper.vm.isHome = true
     wrapper.vm.decrement()
     expect(wrapper.vm.occupantCount).toBe(0)

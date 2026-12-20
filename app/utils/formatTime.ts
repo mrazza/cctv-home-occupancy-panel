@@ -101,3 +101,30 @@ export function formatTime(isoString?: string | null, referenceDate?: Date | str
   }
 }
 
+/**
+ * Formats a timestamp into a calendar-day group heading (`Today`, `Yesterday`,
+ * weekday name for 2–6 days ago, or short date for older timestamps).
+ */
+export function formatDayGroup(isoString?: string | null, referenceDate?: Date | string | number): string {
+  const date = parseTimestamp(isoString)
+  if (!date) return 'Unknown Date'
+
+  const now = referenceDate ? new Date(referenceDate) : new Date()
+  if (isNaN(now.getTime())) return 'Unknown Date'
+
+  const startOfToday = new Date(now).setHours(0, 0, 0, 0)
+  const startOfEvent = new Date(date).setHours(0, 0, 0, 0)
+  const diffDays = Math.round((startOfToday - startOfEvent) / 86400000)
+
+  if (diffDays === 0) return 'Today'
+  if (diffDays === 1) return 'Yesterday'
+  if (diffDays > 1 && diffDays < 7) {
+    return date.toLocaleDateString([], { weekday: 'long' })
+  }
+  return date.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    ...(date.getFullYear() !== now.getFullYear() && { year: 'numeric' })
+  })
+}
+
