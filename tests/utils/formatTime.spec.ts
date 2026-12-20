@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { formatTime, parseTimestamp, formatDuration } from '../../app/utils/formatTime'
+import { formatTime, parseTimestamp, formatDuration, formatDayGroup } from '../../app/utils/formatTime'
 
 describe('formatTime utility', () => {
   const mockRefDate = '2026-05-30T12:00:00.000Z' // Saturday, May 30, 2026
@@ -130,5 +130,20 @@ describe('formatTime utility', () => {
     expect(formatDuration(45.9)).toBe('45s')
     expect(formatDuration(125)).toBe('2m 5s')
     expect(formatDuration(3661)).toBe('1h 1m')
+  })
+
+  it('formats day group headings across today, yesterday, weekday, older, different year, and invalid dates', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-05-30T12:00:00'))
+
+    expect(formatDayGroup(null)).toBe('Unknown Date')
+    expect(formatDayGroup('2026-05-30T10:00:00', 'invalid-ref')).toBe('Unknown Date')
+    expect(formatDayGroup('2026-05-30T09:00:00')).toBe('Today')
+    expect(formatDayGroup('2026-05-29T09:00:00', mockRefDate)).toBe('Yesterday')
+    expect(formatDayGroup('2026-05-27T09:00:00', mockRefDate)).toBe('Wednesday')
+    expect(formatDayGroup('2026-05-10T09:00:00', mockRefDate)).toContain('May 10')
+    expect(formatDayGroup('2025-05-10T09:00:00', mockRefDate)).toContain('2025')
+
+    vi.useRealTimers()
   })
 })

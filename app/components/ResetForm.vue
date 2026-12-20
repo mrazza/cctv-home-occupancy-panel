@@ -1,13 +1,14 @@
 <template>
   <div class="glass-card reset-card">
-    <button 
-      class="collapse-header" 
-      @click="isExpanded = !isExpanded" 
+    <button
+      type="button"
+      class="collapse-header"
+      @click="toggleExpand"
       :aria-expanded="isExpanded"
       data-testid="collapse-toggle-btn"
     >
       <h2 class="card-title">State Reconciliation</h2>
-      <span class="chevron-icon" :class="{ 'rotated': isExpanded }">
+      <span class="chevron-icon" :class="{ rotated: isExpanded }">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon">
           <polyline points="6 9 12 15 18 9" />
         </svg>
@@ -16,7 +17,11 @@
 
     <div v-show="isExpanded" class="form-content animate-fade-in" data-testid="form-content-container">
       <p class="form-description">
-        If tracking gets out of sync (e.g. occupants crossing the tripwire together), manually reconcile the state below.
+        If tracking gets out of sync (e.g. occupants crossing together), manually reconcile the state below.
+      </p>
+
+      <p v-if="disabled" class="offline-note" data-testid="reset-offline-note">
+        Reconciliation is paused while the daemon is offline.
       </p>
 
       <div class="form-fields">
@@ -24,18 +29,20 @@
         <div class="form-group">
           <label class="field-label">Household Presence</label>
           <div class="presence-toggle-buttons">
-            <button 
+            <button
               type="button"
               :class="['toggle-btn', isHome ? 'active-home' : '']"
-              @click="isHome = true"
+              :disabled="disabled"
+              @click="selectHome"
               data-testid="presence-home-btn"
             >
               SOMEONE HOME
             </button>
-            <button 
+            <button
               type="button"
               :class="['toggle-btn', !isHome ? 'active-away' : '']"
-              @click="isHome = false; occupantCount = 0"
+              :disabled="disabled"
+              @click="selectVacant"
               data-testid="presence-away-btn"
             >
               VACANT
@@ -47,33 +54,49 @@
         <div class="form-group" :class="{ 'disabled-field': !isHome }">
           <label class="field-label">Occupant Count</label>
           <div class="counter-layout">
-            <button 
-              type="button" 
-              class="counter-btn" 
-              @click="decrement" 
-              :disabled="!isHome || occupantCount <= 0"
+            <button
+              type="button"
+              class="counter-btn"
+              @click="decrement"
+              :disabled="disabled || !isHome || occupantCount <= 1"
               data-testid="counter-dec-btn"
             >
               &minus;
             </button>
             <span class="counter-value" data-testid="counter-display">{{ occupantCount }}</span>
-            <button 
-              type="button" 
-              class="counter-btn" 
-              @click="increment" 
-              :disabled="!isHome"
+            <button
+              type="button"
+              class="counter-btn"
+              @click="increment"
+              :disabled="disabled || !isHome"
               data-testid="counter-inc-btn"
             >
               &plus;
             </button>
           </div>
         </div>
+
+        <!-- Optional Reason -->
+        <div class="form-group">
+          <label for="reconcile-reason-input" class="field-label">Reason (optional)</label>
+          <input
+            id="reconcile-reason-input"
+            v-model="reason"
+            type="text"
+            maxlength="200"
+            class="reason-input"
+            placeholder="e.g. Two people entered together"
+            :disabled="disabled"
+            data-testid="reconcile-reason-input"
+          />
+        </div>
       </div>
 
-      <button 
-        type="button" 
-        class="btn btn-primary submit-btn" 
-        @click="showModal = true"
+      <button
+        type="button"
+        class="btn btn-primary submit-btn"
+        :disabled="disabled"
+        @click="openModal"
         data-testid="open-reconcile-modal-btn"
       >
         Reconcile State
@@ -82,10 +105,10 @@
 
     <!-- Glassmorphic Confirmation Modal -->
     <Teleport to="body">
-      <div 
-        v-if="showModal" 
-        class="modal-overlay" 
-        @click.self="showModal = false"
+      <div
+        v-if="showModal"
+        class="modal-overlay"
+        @click.self="closeModal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
@@ -94,40 +117,44 @@
         <div class="modal-card animate-zoom">
           <div class="modal-header">
             <h3 id="modal-title" class="modal-title-text">Confirm State Overwrite</h3>
-            <button class="modal-close-x" @click="showModal = false" aria-label="Close modal" data-testid="modal-close-x">&times;</button>
+            <button type="button" class="modal-close-x" @click="closeModal" aria-label="Close modal" data-testid="modal-close-x">&times;</button>
           </div>
-          
+
           <div class="modal-body">
             <p class="warning-text">
               Warning: This manually overrides the occupancy state. Current active tracker windows will be reset.
             </p>
-            <div class="reconcile-summary">
+            <div class="reconcile-summary" data-testid="reconcile-delta-summary">
               <div class="summary-item">
-                <span class="summary-label">Presence</span>
+                <span class="summary-label">Current</span>
+                <span class="summary-value color-vacant">{{ currentSummaryLabel }}</span>
+              </div>
+              <div class="summary-arrow" aria-hidden="true">&rarr;</div>
+              <div class="summary-item">
+                <span class="summary-label">New</span>
                 <span :class="['summary-value', isHome ? 'color-occupied' : 'color-vacant']">
-                  {{ isHome ? 'OCCUPIED' : 'VACANT' }}
+                  {{ newSummaryLabel }}
                 </span>
               </div>
-              <div class="summary-item">
-                <span class="summary-label">Occupants</span>
-                <span class="summary-value white-text">{{ occupantCount }}</span>
-              </div>
             </div>
+            <p v-if="trimmedReason" class="summary-reason" data-testid="modal-reason-preview">
+              Reason: {{ trimmedReason }}
+            </p>
             <p class="confirm-query">Are you sure you want to enforce these values?</p>
           </div>
 
           <div class="modal-footer">
-            <button 
-              type="button" 
-              class="btn btn-secondary" 
-              @click="showModal = false"
+            <button
+              type="button"
+              class="btn btn-secondary"
+              @click="closeModal"
               data-testid="modal-cancel-btn"
             >
               Cancel
             </button>
-            <button 
-              type="button" 
-              class="btn btn-danger" 
+            <button
+              type="button"
+              class="btn btn-danger"
               @click="confirmReconcile"
               data-testid="modal-confirm-btn"
             >
@@ -141,36 +168,73 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 
 const props = withDefaults(
   defineProps<{
     initialIsHome?: boolean
     initialOccupantCount?: number
+    disabled?: boolean
   }>(),
   {
     initialIsHome: false,
-    initialOccupantCount: 0
+    initialOccupantCount: 0,
+    disabled: false
   }
 )
 
 const emit = defineEmits<{
-  (e: 'submit', payload: { is_someone_home: boolean; current_occupancy: number }): void
+  (e: 'submit', payload: { is_someone_home: boolean; current_occupancy: number; reason?: string }): void
 }>()
 
 const isExpanded = ref(false)
 const isHome = ref(props.initialIsHome)
 const occupantCount = ref(props.initialOccupantCount)
+const reason = ref('')
 const showModal = ref(false)
 
-// Sync with props when they change
-watch(() => props.initialIsHome, (newVal) => {
-  isHome.value = newVal
-})
+const trimmedReason = computed(() => reason.value.trim())
 
-watch(() => props.initialOccupantCount, (newVal) => {
-  occupantCount.value = newVal
-})
+const currentSummaryLabel = computed(() =>
+  props.initialIsHome ? `Occupied (${props.initialOccupantCount})` : 'Vacant (0)'
+)
+
+const newSummaryLabel = computed(() =>
+  isHome.value ? `Occupied (${occupantCount.value})` : 'Vacant (0)'
+)
+
+const syncFromProps = () => {
+  isHome.value = props.initialIsHome
+  occupantCount.value = props.initialOccupantCount
+}
+
+// Sync only when collapsed and modal closed so background polls never clobber user drafts
+watch(
+  [() => props.initialIsHome, () => props.initialOccupantCount],
+  () => {
+    if (!isExpanded.value && !showModal.value) {
+      syncFromProps()
+    }
+  }
+)
+
+const toggleExpand = () => {
+  const next = !isExpanded.value
+  if (next) {
+    syncFromProps()
+  }
+  isExpanded.value = next
+}
+
+const selectHome = () => {
+  isHome.value = true
+  occupantCount.value = Math.max(1, occupantCount.value)
+}
+
+const selectVacant = () => {
+  isHome.value = false
+  occupantCount.value = 0
+}
 
 const increment = () => {
   if (isHome.value) {
@@ -179,18 +243,43 @@ const increment = () => {
 }
 
 const decrement = () => {
-  if (isHome.value && occupantCount.value > 0) {
+  if (isHome.value && occupantCount.value > 1) {
     occupantCount.value--
   }
 }
 
-const confirmReconcile = () => {
-  emit('submit', {
-    is_someone_home: isHome.value,
-    current_occupancy: occupantCount.value
-  })
-  showModal.value = false
+const handleKeyDown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && showModal.value) {
+    closeModal()
+  }
 }
+
+const openModal = () => {
+  showModal.value = true
+  window.addEventListener('keydown', handleKeyDown)
+}
+
+const closeModal = () => {
+  showModal.value = false
+  window.removeEventListener('keydown', handleKeyDown)
+}
+
+const confirmReconcile = () => {
+  const payload: { is_someone_home: boolean; current_occupancy: number; reason?: string } = {
+    is_someone_home: isHome.value,
+    current_occupancy: isHome.value ? Math.max(1, occupantCount.value) : 0
+  }
+  if (trimmedReason.value) {
+    payload.reason = trimmedReason.value
+  }
+  emit('submit', payload)
+  reason.value = ''
+  closeModal()
+}
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeyDown)
+})
 </script>
 
 <style scoped>
@@ -203,7 +292,7 @@ const confirmReconcile = () => {
   width: 100%;
   background: none;
   border: none;
-  padding: 24px;
+  padding: 18px 22px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -211,13 +300,18 @@ const confirmReconcile = () => {
   text-align: left;
 }
 
-.collapse-header:focus {
-  outline: none;
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
 }
 
 .chevron-icon {
   color: var(--text-secondary);
   transition: transform var(--transition-normal);
+  display: inline-flex;
 }
 
 .chevron-icon.rotated {
@@ -225,27 +319,37 @@ const confirmReconcile = () => {
 }
 
 .icon {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
 }
 
 .form-content {
-  padding: 0 24px 24px 24px;
+  padding: 0 22px 22px;
   border-top: 1px solid var(--border-color);
 }
 
 .form-description {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-secondary);
-  margin: 16px 0 20px 0;
+  margin: 14px 0 16px;
   line-height: 1.5;
+}
+
+.offline-note {
+  font-size: 12px;
+  color: var(--accent-warning);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  margin-bottom: 14px;
 }
 
 .form-fields {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  margin-bottom: 24px;
+  gap: 16px;
+  margin-bottom: 18px;
 }
 
 .form-group {
@@ -262,7 +366,7 @@ const confirmReconcile = () => {
 
 .field-label {
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
   text-transform: uppercase;
@@ -273,37 +377,42 @@ const confirmReconcile = () => {
 .presence-toggle-buttons {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 10px;
 }
 
 .toggle-btn {
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
-  padding: 12px;
+  padding: 10px;
   border-radius: var(--radius-md);
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.05em;
   cursor: pointer;
   transition: all var(--transition-fast);
 }
 
-.toggle-btn:hover {
+.toggle-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
 }
 
+.toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .toggle-btn.active-home {
-  background: rgba(16, 185, 129, 0.1);
+  background: rgba(16, 185, 129, 0.12);
   color: var(--accent-success);
   border-color: var(--accent-success);
   box-shadow: 0 0 12px rgba(16, 185, 129, 0.2);
 }
 
 .toggle-btn.active-away {
-  background: rgba(244, 63, 94, 0.1);
+  background: rgba(244, 63, 94, 0.12);
   color: var(--accent-danger);
   border-color: var(--accent-danger);
   box-shadow: 0 0 12px rgba(244, 63, 94, 0.2);
@@ -317,12 +426,12 @@ const confirmReconcile = () => {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   padding: 4px;
-  max-width: 160px;
+  max-width: 156px;
 }
 
 .counter-btn {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--border-glass);
   color: var(--text-primary);
@@ -351,21 +460,38 @@ const confirmReconcile = () => {
   font-size: 18px;
   font-weight: 600;
   color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.reason-input {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  padding: 9px 12px;
+}
+
+.reason-input::placeholder {
+  color: var(--text-muted);
+}
+
+.reason-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .submit-btn {
   width: 100%;
-  padding: 12px;
+  padding: 11px;
 }
 
 /* Modal styling */
 .modal-overlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background: rgba(10, 10, 15, 0.85);
+  inset: 0;
+  background: rgba(8, 8, 13, 0.85);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   z-index: 10000;
@@ -389,7 +515,7 @@ const confirmReconcile = () => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 20px 24px;
+  padding: 18px 22px;
   border-bottom: 1px solid var(--border-color);
 }
 
@@ -413,17 +539,17 @@ const confirmReconcile = () => {
 }
 
 .modal-body {
-  padding: 24px;
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .warning-text {
   font-size: 13px;
   color: var(--accent-danger);
   background: rgba(244, 63, 94, 0.08);
-  border: 1px solid rgba(244, 63, 94, 0.15);
+  border: 1px solid rgba(244, 63, 94, 0.18);
   padding: 10px 14px;
   border-radius: var(--radius-sm);
   line-height: 1.4;
@@ -431,12 +557,18 @@ const confirmReconcile = () => {
 
 .reconcile-summary {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--border-color);
-  padding: 16px;
+  padding: 14px;
   border-radius: var(--radius-md);
+}
+
+.summary-arrow {
+  color: var(--text-muted);
+  font-size: 18px;
 }
 
 .summary-item {
@@ -446,7 +578,7 @@ const confirmReconcile = () => {
 }
 
 .summary-label {
-  font-size: 11px;
+  font-size: 10.5px;
   text-transform: uppercase;
   color: var(--text-muted);
   letter-spacing: 0.05em;
@@ -454,13 +586,20 @@ const confirmReconcile = () => {
 
 .summary-value {
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
+}
+
+.summary-reason {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
 }
 
 .color-occupied { color: var(--accent-success); }
 .color-vacant { color: var(--text-secondary); }
-.white-text { color: var(--text-primary); }
 
 .confirm-query {
   font-size: 14px;
@@ -471,25 +610,9 @@ const confirmReconcile = () => {
 .modal-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 12px;
-  padding: 16px 24px;
+  gap: 10px;
+  padding: 14px 22px;
   background: rgba(0, 0, 0, 0.2);
   border-top: 1px solid var(--border-color);
-}
-
-/* Modal Animations */
-.animate-zoom {
-  animation: zoom-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-}
-
-@keyframes zoom-in {
-  from {
-    transform: scale(0.9);
-    opacity: 0;
-  }
-  to {
-    transform: scale(1);
-    opacity: 1;
-  }
 }
 </style>

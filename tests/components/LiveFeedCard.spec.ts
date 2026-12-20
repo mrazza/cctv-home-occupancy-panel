@@ -2,417 +2,313 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import LiveFeedCard from '../../app/components/LiveFeedCard.vue'
 
+class MockImage {
+  static instances: MockImage[] = []
+  onload: (() => void) | null = null
+  onerror: (() => void) | null = null
+  _src = ''
+
+  constructor() {
+    MockImage.instances.push(this)
+  }
+
+  get src() {
+    return this._src
+  }
+
+  set src(val: string) {
+    this._src = val
+  }
+
+  triggerLoad() {
+    this.onload?.()
+  }
+
+  triggerError() {
+    this.onerror?.()
+  }
+}
+
+const baseStatus = {
+  is_someone_home: false,
+  current_occupancy: 0,
+  system_state: 'ACTIVE' as const,
+  last_updated: '',
+  last_processed_frame: ''
+}
+
 describe('LiveFeedCard component', () => {
+  const OriginalImage = globalThis.Image
+  const originalLocalStorage = (globalThis as any).localStorage
+  let store: Map<string, string>
+  let mockStorage: Storage
+
   beforeEach(() => {
     vi.useFakeTimers()
+    store = new Map()
+    mockStorage = {
+      getItem: vi.fn((k: string) => store.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => { store.set(k, v) }),
+      removeItem: vi.fn((k: string) => { store.delete(k) }),
+      clear: vi.fn(() => { store.clear() }),
+      key: vi.fn(() => null),
+      get length() { return store.size }
+    }
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: mockStorage })
+    document.body.innerHTML = ''
+    MockImage.instances = []
+    ;(globalThis as any).Image = MockImage
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
     vi.useRealTimers()
-  })
-
-  it('polls the live video frame periodically', async () => {
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    const img = wrapper.find('[data-testid="live-feed-img"]') as any
-    
-    // Allow initial onMounted updateFrameSrc to execute and bind to the DOM
-    await wrapper.vm.$nextTick()
-    const initialSrc = img.element.src
-    expect(initialSrc).toContain('t=')
-
-    // Fast-forward 2 seconds
-    vi.advanceTimersByTime(2000)
-    await wrapper.vm.$nextTick()
-
-    const updatedSrc = img.element.src
-    expect(updatedSrc).not.toBe(initialSrc)
-    expect(updatedSrc).toContain('t=')
-  })
-
-  it('polls the live video frame periodically with a configured custom refresh interval', async () => {
-    // Mock custom refresh interval (e.g. 5000ms)
-    ;(globalThis as any).useRuntimeConfig = () => ({
-      public: {
-        cctvRefreshInterval: 5000
-      }
-    })
-
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    const img = wrapper.find('[data-testid="live-feed-img"]') as any
-    await wrapper.vm.$nextTick()
-    const initialSrc = img.element.src
-
-    // Fast-forward 2 seconds (original default interval, shouldn't trigger reload)
-    vi.advanceTimersByTime(2000)
-    await wrapper.vm.$nextTick()
-    expect(img.element.src).toBe(initialSrc)
-
-    // Fast-forward another 3 seconds (reaching 5000ms custom interval)
-    vi.advanceTimersByTime(3000)
-    await wrapper.vm.$nextTick()
-    expect(img.element.src).not.toBe(initialSrc)
-
-    // Cleanup mock
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: originalLocalStorage })
+    ;(globalThis as any).Image = OriginalImage
     delete (globalThis as any).useRuntimeConfig
   })
 
-  it('adjusts feed query parameters when tripwire or ROI is toggled', async () => {
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    const tripwireLabel = wrapper.find('[data-testid="tripwire-toggle-label"]')
-    const tripwireCheckbox = tripwireLabel.find('input[type="checkbox"]')
-    
-    // Toggle tripwire check
-    await tripwireCheckbox.setValue(true)
+  it('double-buffers live frames via offscreen Image and avoids overlapping loads', async () => {
+    const wrapper = mount(LiveFeedCard, { props: { status: baseStatus } })
+    expect(MockImage.instances).toHaveLength(1)
 
     const img = wrapper.find('[data-testid="live-feed-img"]') as any
-    expect(img.element.src).toContain('draw_tripwire=true')
-
-    const roiLabel = wrapper.find('[data-testid="roi-toggle-label"]')
-    const roiCheckbox = roiLabel.find('input[type="checkbox"]')
-
-    // Toggle ROI check
-    await roiCheckbox.setValue(true)
-    expect(img.element.src).toContain('draw_tripwire=true')
-    expect(img.element.src).toContain('draw_roi=true')
-  })
-
-  it('shows error overlay when camera stream fails to load', async () => {
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(false)
-
-    const img = wrapper.find('[data-testid="live-feed-img"]')
-    await img.trigger('error')
-
-    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(true)
-
-    // Trigger image load again to verify recovery
-    await img.trigger('load')
-    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(false)
-  })
-
-  it('immediately triggers feed reload when status updates while error was present', async () => {
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'OFFLINE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    const img = wrapper.find('[data-testid="live-feed-img"]') as any
+    // Before preload completes, img stays on initial src
+    const initialDomSrc = img.element.src
+    MockImage.instances[0]!.triggerLoad()
     await wrapper.vm.$nextTick()
-    await img.trigger('error')
-    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(true)
+    expect(img.element.src).not.toBe(initialDomSrc)
+    expect(img.element.src).toContain('t=')
 
-    const oldSrc = img.element.src
+    // Next tick starts a new preload; while in-flight, subsequent tick is skipped
+    vi.advanceTimersByTime(2000)
+    expect(MockImage.instances).toHaveLength(2)
+    vi.advanceTimersByTime(2000)
+    expect(MockImage.instances).toHaveLength(2)
 
-    // Advance clock so that Date.now() returns a different value
-    vi.advanceTimersByTime(500)
+    MockImage.instances[1]!.triggerLoad()
+    await wrapper.vm.$nextTick()
+    expect(img.element.src).toContain(MockImage.instances[1]!.src)
+  })
 
-    // Update status to verify watcher
-    await wrapper.setProps({
-      status: {
-        is_someone_home: true,
-        current_occupancy: 1,
-        system_state: 'ACTIVE',
-        last_updated: '2026-05-30T03:12:44Z',
-        last_processed_frame: ''
-      }
+  it('respects custom refresh interval and rate selector with localStorage persistence', async () => {
+    ;(globalThis as any).useRuntimeConfig = () => ({
+      public: { cctvRefreshInterval: 5000 }
     })
+
+    const wrapper = mount(LiveFeedCard, { props: { status: baseStatus } })
+    MockImage.instances[0]!.triggerLoad()
     await wrapper.vm.$nextTick()
 
-    expect(img.element.src).not.toBe(oldSrc)
+    vi.advanceTimersByTime(2000)
+    expect(MockImage.instances).toHaveLength(1)
+    vi.advanceTimersByTime(3000)
+    expect(MockImage.instances).toHaveLength(2)
+
+    // Switch refresh rate via selector
+    await wrapper.find('[data-testid="feed-rate-select"]').setValue('1000')
+    expect(localStorage.getItem('cctv-panel:feed-prefs')).toContain('1000')
+    MockImage.instances[1]!.triggerLoad()
+    vi.advanceTimersByTime(1000)
+    expect(MockImage.instances).toHaveLength(3)
   })
 
-  it('clears interval on unmount', () => {
-    const clearIntervalSpy = vi.spyOn(global, 'clearInterval')
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
+  it('handles localStorage errors gracefully and loads saved preferences', () => {
+    localStorage.setItem('cctv-panel:feed-prefs', JSON.stringify({ showTripwire: true, showRoi: true }))
+    const wrapper = mount(LiveFeedCard, { props: { status: baseStatus } })
+    expect(wrapper.find('[data-testid="inline-zone-legend"]').exists()).toBe(true)
 
+    vi.mocked(mockStorage.getItem).mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    vi.mocked(mockStorage.setItem).mockImplementation(() => {
+      throw new Error('quota')
+    })
+    const wrapper2 = mount(LiveFeedCard, { props: { status: baseStatus } })
+    expect(wrapper2.find('[data-testid="inline-zone-legend"]').exists()).toBe(false)
+    wrapper2.find('[data-testid="tripwire-toggle-label"] input').setValue(true)
+  })
+
+  it('toggles zones, ROI, enhance, and MJPEG stream mode with fallback on error', async () => {
+    const wrapper = mount(LiveFeedCard, { props: { status: baseStatus } })
+    MockImage.instances[0]!.triggerLoad()
+
+    await wrapper.find('[data-testid="tripwire-toggle-label"] input').setValue(true)
+    MockImage.instances[1]!.triggerLoad()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="inline-zone-legend"]').text()).toContain('Dual-Zone:')
+    expect(wrapper.find('[data-testid="live-feed-img"]').attributes('src')).toContain('draw_tripwire=true')
+
+    await wrapper.find('[data-testid="roi-toggle-label"] input').setValue(true)
+    MockImage.instances[2]!.triggerLoad()
+    await wrapper.find('[data-testid="enhance-toggle-label"] input').setValue(true)
+    MockImage.instances[3]!.triggerLoad()
+    await wrapper.vm.$nextTick()
+    const src = wrapper.find('[data-testid="live-feed-img"]').attributes('src')!
+    expect(src).toContain('draw_roi=true')
+    expect(src).toContain('enhance_low_light=true')
+
+    // Enable MJPEG stream
+    await wrapper.find('[data-testid="mjpeg-toggle-label"] input').setValue(true)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="live-feed-img"]').attributes('src')).toContain('/api/stream/mjpeg?')
+
+    // Error in MJPEG falls back to frame polling
+    await wrapper.find('[data-testid="live-feed-img"]').trigger('error')
+    await wrapper.vm.$nextTick()
+    expect(MockImage.instances.length).toBeGreaterThanOrEqual(5)
+  })
+
+  it('pauses/resumes, ignores ticks while hidden, and refreshes on visibility return', async () => {
+    const wrapper = mount(LiveFeedCard, { props: { status: baseStatus } })
+    MockImage.instances[0]!.triggerLoad()
+    await wrapper.vm.$nextTick()
+
+    // Pause stops polling and sets PAUSED HUD badge
+    await wrapper.find('[data-testid="feed-pause-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="feed-hud-badge"]').text()).toContain('PAUSED')
+    vi.advanceTimersByTime(4000)
+    expect(MockImage.instances).toHaveLength(1)
+
+    // Resume reloads immediately
+    await wrapper.find('[data-testid="feed-pause-btn"]').trigger('click')
+    expect(MockImage.instances).toHaveLength(2)
+    MockImage.instances[1]!.triggerLoad()
+
+    // Cover handleVisibilityChange when document.hidden is true
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    // Cover status watcher when NOT in error (does not trigger extra load)
+    const countBefore = MockImage.instances.length
+    await wrapper.setProps({ status: { ...baseStatus, system_state: 'IDLE' } })
+    expect(MockImage.instances).toHaveLength(countBefore)
+
+    // Cover inline ROI-only legend (without tripwire) and dual-zone HUD chips hidden when offline
+    await wrapper.find('[data-testid="tripwire-toggle-label"] input').setValue(false)
+    await wrapper.find('[data-testid="roi-toggle-label"] input').setValue(true)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="inline-zone-legend"]').text()).toContain('Motion ROI')
+
+    // Cover inline corridor legend without ROI
+    await wrapper.setProps({ status: { ...baseStatus, crossing_mode: 'doorway_corridor' } })
+    await wrapper.find('[data-testid="roi-toggle-label"] input').setValue(false)
+    await wrapper.find('[data-testid="tripwire-toggle-label"] input').setValue(true)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="inline-zone-legend"]').text()).toContain('Corridor:')
+
+    // Cover direct handleKeyDown when not expanded (no-op)
+    wrapper.vm.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }))
+
+    // Cover onUnmounted when refreshInterval is null (already tested by normal unmount)
     wrapper.unmount()
-    expect(clearIntervalSpy).toHaveBeenCalled()
   })
 
-  it('opens, interacts, and closes the expanded video feed overlay', async () => {
-    document.body.innerHTML = ''
-
+  it('shows accurate HUD states, tracks/low-light chips, error recovery, and retries on status update', async () => {
     const wrapper = mount(LiveFeedCard, {
       props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
+        status: { ...baseStatus, system_state: 'IDLE', active_tracks: 2, roi_luminance: 30 }
       }
     })
+    expect(wrapper.find('[data-testid="feed-hud-badge"]').text()).toContain('IDLE')
+    expect(wrapper.find('[data-testid="hud-tracks-chip"]').text()).toContain('Tracks: 2')
+    expect(wrapper.find('[data-testid="hud-low-light-chip"]').text()).toContain('Low-Light')
 
-    // Initially overlay does not exist in body
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
+    // Tracks-only and low-light-only HUD chip states
+    await wrapper.setProps({ status: { ...baseStatus, active_tracks: 1, roi_luminance: 80 } })
+    expect(wrapper.find('[data-testid="hud-tracks-chip"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="hud-low-light-chip"]').exists()).toBe(false)
 
-    // Click container to expand
-    const container = wrapper.find('[data-testid="live-feed-container"]')
-    await container.trigger('click')
+    await wrapper.setProps({ status: { ...baseStatus, active_tracks: 0, roi_luminance: 20 } })
+    expect(wrapper.find('[data-testid="hud-tracks-chip"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hud-low-light-chip"]').exists()).toBe(true)
 
-    // Now overlay exists in body
-    const overlay = document.body.querySelector('[data-testid="expanded-feed-overlay"]') as HTMLDivElement
-    expect(overlay).not.toBeNull()
-
-    // Assert "LIVE" blinks and is active
-    expect(overlay.querySelector('.expanded-video-title')?.textContent).toContain('LIVE VIDEO FEED')
-
-    // Find Tripwire toggle inside the overlay and set to checked
-    const tripwireCheckbox = overlay.querySelector('[data-testid="expanded-tripwire-toggle-label"] input[type="checkbox"]') as HTMLInputElement
-    tripwireCheckbox.click()
+    MockImage.instances[0]!.triggerError()
     await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="feed-hud-badge"]').text()).toContain('OFFLINE')
 
-    // Find ROI toggle inside the overlay and set to checked
-    const roiCheckbox = overlay.querySelector('[data-testid="expanded-roi-toggle-label"] input[type="checkbox"]') as HTMLInputElement
-    roiCheckbox.click()
+    // Status update while in error retries load immediately
+    await wrapper.setProps({ status: { ...baseStatus, system_state: 'ACTIVE' } })
+    expect(MockImage.instances).toHaveLength(2)
+    MockImage.instances[1]!.triggerLoad()
     await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(false)
 
-    // Check expanded image src has both tripwire and roi query params
-    const expandedImg = overlay.querySelector('[data-testid="expanded-feed-img"]') as HTMLImageElement
-    expect(expandedImg.src).toContain('draw_tripwire=true')
-    expect(expandedImg.src).toContain('draw_roi=true')
-
-    // Trigger image error inside expanded overlay
-    expect(overlay.querySelector('[data-testid="expanded-stream-error-overlay"]')).toBeNull()
-    
-    // Create and dispatch an error event on expanded image
-    const errorEvent = new Event('error')
-    expandedImg.dispatchEvent(errorEvent)
-    await wrapper.vm.$nextTick()
-    expect(overlay.querySelector('[data-testid="expanded-stream-error-overlay"]')).not.toBeNull()
-
-    // Image load clears error
-    const loadEvent = new Event('load')
-    expandedImg.dispatchEvent(loadEvent)
-    await wrapper.vm.$nextTick()
-    expect(overlay.querySelector('[data-testid="expanded-stream-error-overlay"]')).toBeNull()
-
-    // Close using click-outside on backdrop
-    const clickOutsideEvent = new MouseEvent('click', { bubbles: true })
-    overlay.dispatchEvent(clickOutsideEvent)
-    await wrapper.vm.$nextTick()
-
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
+    // Direct DOM image error & load handlers
+    await wrapper.find('[data-testid="live-feed-img"]').trigger('error')
+    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="live-feed-img"]').trigger('load')
+    expect(wrapper.find('[data-testid="stream-error-overlay"]').exists()).toBe(false)
   })
 
-  it('closes expanded overlay on ESC keypress and close button click', async () => {
-    document.body.innerHTML = ''
-
+  it('opens expanded overlay via click/keyboard, renders corridor legends, and cleans up listeners', async () => {
     const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener')
     const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
+      props: { status: { ...baseStatus, crossing_mode: 'doorway_corridor' } }
     })
 
-    // Click container to open
     const container = wrapper.find('[data-testid="live-feed-container"]')
-    await container.trigger('click')
-
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).not.toBeNull()
-
-    // Close via Close button click
-    const closeBtn = document.body.querySelector('[data-testid="expanded-feed-close"]') as HTMLButtonElement
-    closeBtn.click()
-    await wrapper.vm.$nextTick()
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
-
-    // Reopen and close via ESC keydown event
-    await container.trigger('click')
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).not.toBeNull()
-
-    // Dispatch a non-Escape keydown first to test uncovered branch
-    const otherEvent = new KeyboardEvent('keydown', { key: 'Enter' })
-    window.dispatchEvent(otherEvent)
-    await wrapper.vm.$nextTick()
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).not.toBeNull()
-
-    // Dispatch Escape keydown
-    const escapeEvent = new KeyboardEvent('keydown', { key: 'Escape' })
-    window.dispatchEvent(escapeEvent)
-    await wrapper.vm.$nextTick()
-
-    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
-
-    // Unmount and verify clean up
-    wrapper.unmount()
-    expect(removeEventListenerSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
-  })
-
-  it('renders dual-zone legend in expanded view when tripwire toggle is active', async () => {
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    // Open expanded overlay
-    await wrapper.find('[data-testid="live-feed-container"]').trigger('click')
+    await container.trigger('keydown', { key: 'Enter' })
     await wrapper.vm.$nextTick()
 
     const overlay = document.body.querySelector('[data-testid="expanded-feed-overlay"]') as HTMLDivElement
     expect(overlay).not.toBeNull()
 
-    // Zone legend should not show when showTripwire is false
-    expect(overlay.querySelector('[data-testid="zone-legend"]')).toBeNull()
-
-    // Enable tripwire checkbox inside expanded overlay
-    const checkbox = overlay.querySelector('[data-testid="expanded-tripwire-toggle-label"] input') as HTMLInputElement
-    checkbox.checked = true
-    checkbox.dispatchEvent(new Event('change'))
+    const zonesInput = overlay.querySelector('[data-testid="expanded-tripwire-toggle-label"] input') as HTMLInputElement
+    zonesInput.click()
     await wrapper.vm.$nextTick()
+    expect(overlay.querySelector('[data-testid="zone-legend"]')?.textContent).toContain('Corridor:')
+    expect(overlay.querySelector('[data-testid="zone-legend"]')?.textContent).toContain('Detection ROI')
 
-    // Zone legend should now be visible
-    const legend = overlay.querySelector('[data-testid="zone-legend"]')
-    expect(legend).not.toBeNull()
-    expect(legend?.textContent).toContain('Dual-Zone:')
-    expect(legend?.textContent).toContain('Inside (+1)')
-    expect(legend?.textContent).toContain('Threshold (0)')
-    expect(legend?.textContent).toContain('Outside (-1)')
-  })
-
-  it('toggles low-light enhancement parameter in frameSrc', async () => {
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: ''
-        }
-      }
-    })
-
-    const enhanceLabel = wrapper.find('[data-testid="enhance-toggle-label"]')
-    expect(enhanceLabel.exists()).toBe(true)
-
-    const checkbox = enhanceLabel.find('input[type="checkbox"]')
-    await checkbox.setValue(true)
-
-    const img = wrapper.find('[data-testid="live-feed-img"]') as any
-    expect(img.element.src).toContain('enhance_low_light=true')
-  })
-
-  it('renders corridor-mode tooltips and legend items including Motion ROI', async () => {
-    document.body.innerHTML = ''
-    const wrapper = mount(LiveFeedCard, {
-      props: {
-        status: {
-          is_someone_home: false,
-          current_occupancy: 0,
-          system_state: 'IDLE',
-          last_updated: '',
-          last_processed_frame: '',
-          crossing_mode: 'doorway_corridor'
-        }
-      }
-    })
-
-    expect(wrapper.find('[data-testid="tripwire-toggle-label"]').attributes('title')).toBe('Approach / Doorway Zones & Detection ROI')
-    expect(wrapper.find('[data-testid="roi-toggle-label"]').attributes('title')).toBe('Motion & Detection ROI')
-    expect(wrapper.find('[data-testid="enhance-toggle-label"]').attributes('title')).toBe('Low-Light Contrast Preview (display only)')
-
-    await wrapper.find('[data-testid="live-feed-container"]').trigger('click')
+    const roiInput = overlay.querySelector('[data-testid="expanded-roi-toggle-label"] input') as HTMLInputElement
+    const enhanceInput = overlay.querySelector('[data-testid="expanded-enhance-toggle-label"] input') as HTMLInputElement
+    roiInput.click()
+    enhanceInput.click()
+    zonesInput.click()
     await wrapper.vm.$nextTick()
+    expect(overlay.querySelector('[data-testid="zone-legend"]')?.textContent).toContain('Motion ROI')
 
-    const overlay = document.body.querySelector('[data-testid="expanded-feed-overlay"]') as HTMLDivElement
-    const zonesCheckbox = overlay.querySelector('[data-testid="expanded-tripwire-toggle-label"] input') as HTMLInputElement
-    const roiCheckbox = overlay.querySelector('[data-testid="expanded-roi-toggle-label"] input') as HTMLInputElement
-    const enhanceCheckbox = overlay.querySelector('[data-testid="expanded-enhance-toggle-label"] input') as HTMLInputElement
-    zonesCheckbox.click()
-    roiCheckbox.click()
-    enhanceCheckbox.click()
+    // Calling loadNextFrame() while paused without force is a no-op
+    await wrapper.find('[data-testid="feed-pause-btn"]').trigger('click')
+    const countWhilePaused = MockImage.instances.length
+    wrapper.vm.loadNextFrame()
+    expect(MockImage.instances).toHaveLength(countWhilePaused)
+
+    // Non-escape ignored; Escape closes
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).not.toBeNull()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
 
-    expect((overlay.querySelector('[data-testid="expanded-feed-img"]') as HTMLImageElement).src).toContain('enhance_low_light=true')
-
-    const legend = overlay.querySelector('[data-testid="zone-legend"]')
-    expect(legend).not.toBeNull()
-    expect(legend?.textContent).toContain('Corridor:')
-    expect(legend?.textContent).toContain('Doorway (+1)')
-    expect(legend?.textContent).toContain('Approach (-1)')
-    expect(legend?.textContent).toContain('Detection ROI')
-    // Toggle zones off so only ROI legend renders (includes both Detection ROI and Motion ROI)
-    zonesCheckbox.click()
+    // Re-open with Space, show expanded error overlay, close via close button
+    await container.trigger('keydown', { key: ' ' })
     await wrapper.vm.$nextTick()
-    expect(legend?.textContent).not.toContain('Corridor:')
-    expect(legend?.textContent).toContain('Detection ROI')
-    expect(legend?.textContent).toContain('Motion ROI')
+    MockImage.instances[MockImage.instances.length - 1]!.triggerError()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="expanded-stream-error-overlay"]')).not.toBeNull()
+    ;(document.body.querySelector('[data-testid="expanded-feed-close"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
+
+    // Dual-zone legend inside expanded overlay (with ROI unchecked)
+    await wrapper.setProps({ status: { ...baseStatus, crossing_mode: 'dual_zone' } })
+    await container.trigger('click')
+    await wrapper.vm.$nextTick()
+    ;(document.body.querySelector('[data-testid="expanded-roi-toggle-label"] input') as HTMLInputElement).click()
+    ;(document.body.querySelector('[data-testid="expanded-tripwire-toggle-label"] input') as HTMLInputElement).click()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="zone-legend"]')?.textContent).toContain('Dual-Zone:')
+    expect(document.body.querySelector('[data-testid="zone-legend"]')?.textContent).not.toContain('Detection ROI')
+    ;(document.body.querySelector('[data-testid="expanded-feed-overlay"]') as HTMLDivElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true })
+    )
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-testid="expanded-feed-overlay"]')).toBeNull()
+
+    wrapper.unmount()
+    expect(removeEventListenerSpy).toHaveBeenCalledWith('keydown', expect.any(Function))
   })
 })

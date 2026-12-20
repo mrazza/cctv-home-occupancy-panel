@@ -1,45 +1,95 @@
 <template>
   <div class="glass-card metric-card">
-    <div class="card-header">
-      <h2 class="card-title">Household Status</h2>
-      <div class="status-badge-container">
-        <span 
-          :class="['status-pill', isSomeoneHome ? 'status-occupied' : 'status-vacant']"
-          data-testid="home-status-badge"
-        >
-          <span class="status-dot"></span>
-          {{ isSomeoneHome ? 'OCCUPIED' : 'VACANT' }}
-        </span>
-      </div>
-    </div>
+    <div class="status-hero-grid">
+      <!-- Left: Animated SVG Occupancy Ring + Immediate Quick Adjust -->
+      <div class="hero-ring-column">
+        <div :class="['svg-ring-wrapper', { occupied: isSomeoneHome, active: systemState === 'ACTIVE' }]">
+          <svg viewBox="0 0 120 120" class="occupancy-svg" aria-hidden="true">
+            <circle cx="60" cy="60" r="52" class="ring-track" />
+            <circle cx="60" cy="60" r="52" :class="['ring-progress', { occupied: isSomeoneHome }]" />
+            <circle
+              v-if="systemState === 'ACTIVE'"
+              cx="60"
+              cy="60"
+              r="57"
+              class="ring-orbit"
+              data-testid="ring-orbit"
+            />
+          </svg>
+          <div class="ring-center">
+            <span class="metric-number" data-testid="occupants-count">{{ occupantsCount }}</span>
+            <span class="metric-label">Occupants</span>
+          </div>
+        </div>
 
-    <div class="metric-display">
-      <div class="metric-circle animate-pulse-glow" :class="{ 'occupied': isSomeoneHome }">
-        <span class="metric-number" data-testid="occupants-count">{{ occupantsCount }}</span>
-        <span class="metric-label">Occupants</span>
-      </div>
-    </div>
-
-    <div class="system-meta">
-      <div class="meta-row">
-        <span class="meta-label">System State</span>
-        <div class="state-badge-group">
-          <span v-if="stateDurationLabel" class="state-duration" data-testid="state-duration">
-            {{ stateDurationLabel }}
-          </span>
-          <span :class="['system-state-badge', `state-${systemState.toLowerCase()}`]" data-testid="system-state-badge">
-            <span v-if="systemState === 'ACTIVE'" class="pulse-dot"></span>
-            {{ systemState }}
-          </span>
+        <div class="quick-adjust-bar" aria-label="Quick occupancy adjust">
+          <button
+            type="button"
+            class="quick-btn"
+            :disabled="isOffline || occupantsCount <= 0"
+            title="Remove 1 occupant"
+            aria-label="Remove 1 occupant"
+            data-testid="quick-dec-btn"
+            @click="$emit('quick-adjust', -1)"
+          >
+            &minus;
+          </button>
+          <button
+            type="button"
+            class="quick-btn"
+            :disabled="isOffline"
+            title="Add 1 occupant"
+            aria-label="Add 1 occupant"
+            data-testid="quick-inc-btn"
+            @click="$emit('quick-adjust', 1)"
+          >
+            &plus;
+          </button>
         </div>
       </div>
-      <div class="meta-row" v-if="lastUpdated">
-        <span class="meta-label">Last Change</span>
-        <span class="meta-value">{{ formatTimestamp(lastUpdated) }}</span>
-      </div>
-      <div class="meta-row" v-if="lastProcessedFrame">
-        <span class="meta-label">Last Frame</span>
-        <span class="meta-value">{{ formatTimestamp(lastProcessedFrame) }}</span>
+
+      <!-- Right: Status Header, System State, Timestamps, Pipeline Badges -->
+      <div class="hero-details-column">
+        <div class="card-header">
+          <h2 class="card-title">Household Status</h2>
+          <span
+            :class="['status-pill', isSomeoneHome ? 'status-occupied' : 'status-vacant']"
+            data-testid="home-status-badge"
+          >
+            <span class="status-dot"></span>
+            {{ isSomeoneHome ? 'OCCUPIED' : 'VACANT' }}
+          </span>
+        </div>
+
+        <div class="system-meta">
+          <div class="meta-row">
+            <span class="meta-label">System State</span>
+            <div class="state-badge-group">
+              <span v-if="stateDurationLabel" class="state-duration" data-testid="state-duration">
+                {{ stateDurationLabel }}
+              </span>
+              <span :class="['system-state-badge', `state-${systemState.toLowerCase()}`]" data-testid="system-state-badge">
+                <span v-if="systemState === 'ACTIVE'" class="pulse-dot"></span>
+                {{ systemState }}
+              </span>
+            </div>
+          </div>
+          <div class="meta-row" v-if="lastUpdated">
+            <span class="meta-label">Last Change</span>
+            <span class="meta-value">{{ formatTimestamp(lastUpdated) }}</span>
+          </div>
+          <div class="meta-row" v-if="lastProcessedFrame">
+            <span class="meta-label">Last Frame</span>
+            <span class="meta-value">{{ formatTimestamp(lastProcessedFrame) }}</span>
+          </div>
+        </div>
+
+        <div v-if="pipelineChips.length > 0" class="pipeline-chips" data-testid="pipeline-chips">
+          <span v-for="chip in pipelineChips" :key="chip.label" class="pipeline-chip">
+            <span class="chip-k">{{ chip.label }}</span>
+            <span class="chip-v">{{ chip.value }}</span>
+          </span>
+        </div>
       </div>
     </div>
 
@@ -55,7 +105,7 @@
         <span class="telemetry-label">FPS</span>
         <span class="telemetry-value">{{ status.effective_fps!.toFixed(1) }}</span>
       </div>
-      <div v-if="hasActiveTracks" class="telemetry-item" data-testid="telemetry-tracks">
+      <div v-if="hasActiveTracks" :class="['telemetry-item', { highlighted: status.active_tracks! > 0 }]" data-testid="telemetry-tracks">
         <span class="telemetry-label">Tracks</span>
         <span class="telemetry-value">{{ status.active_tracks }}</span>
       </div>
@@ -87,6 +137,7 @@ const props = withDefaults(
   defineProps<{
     status: OccupancyStatus
     nowMs?: number
+    isOffline?: boolean
   }>(),
   {
     status: () => ({
@@ -96,9 +147,14 @@ const props = withDefaults(
       last_updated: '',
       last_processed_frame: ''
     }),
-    nowMs: () => Date.now()
+    nowMs: () => Date.now(),
+    isOffline: false
   }
 )
+
+defineEmits<{
+  (e: 'quick-adjust', delta: 1 | -1): void
+}>()
 
 const isSomeoneHome = computed(() => props.status?.is_someone_home ?? false)
 const occupantsCount = computed(() => props.status?.current_occupancy ?? 0)
@@ -128,6 +184,23 @@ const modelDisplay = computed(() => {
   if (!raw) return ''
   const segments = raw.split(/[\\/]/)
   return segments[segments.length - 1]
+})
+
+const pipelineChips = computed(() => {
+  const chips: { label: string; value: string }[] = []
+  if (props.status?.crossing_mode) {
+    chips.push({
+      label: 'Mode',
+      value: props.status.crossing_mode === 'doorway_corridor' ? 'Corridor' : props.status.crossing_mode === 'dual_zone' ? 'Dual-Zone' : props.status.crossing_mode
+    })
+  }
+  if (props.status?.trigger_mode) {
+    chips.push({ label: 'Trigger', value: props.status.trigger_mode })
+  }
+  if (props.status?.tracker_point) {
+    chips.push({ label: 'Anchor', value: props.status.tracker_point })
+  }
+  return chips
 })
 
 const showTelemetryStrip = computed(() =>
@@ -165,60 +238,155 @@ const stuckActiveWarning = computed(() => {
 </script>
 
 <style scoped>
-.card-header {
+.status-hero-grid {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-bottom: 24px;
+  gap: 24px;
 }
 
-.card-title {
-  font-size: 18px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-secondary);
+@media (max-width: 600px) {
+  .status-hero-grid {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hero-ring-column {
+    align-items: center;
+  }
 }
 
-/* Metric Display styles */
-.metric-display {
+.hero-ring-column {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.svg-ring-wrapper {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  display: flex;
+  align-items: center;
   justify-content: center;
-  align-items: center;
-  padding: 12px 0 24px;
 }
 
-.metric-circle {
-  width: 140px;
-  height: 140px;
-  border-radius: var(--radius-full);
-  border: 4px solid var(--border-color);
+.occupancy-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.ring-track {
+  fill: rgba(255, 255, 255, 0.02);
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 5;
+}
+
+.ring-progress {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke var(--transition-normal), filter var(--transition-normal);
+}
+
+.ring-progress.occupied {
+  stroke: var(--accent-success);
+  filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.55));
+}
+
+.ring-orbit {
+  fill: none;
+  stroke: var(--accent-primary);
+  stroke-width: 1.5;
+  stroke-dasharray: 12 20;
+  opacity: 0.75;
+  transform-origin: 60px 60px;
+  animation: spin-slow 12s linear infinite;
+}
+
+.ring-center {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.02);
-  transition: all var(--transition-normal);
-}
-
-.metric-circle.occupied {
-  border-color: var(--accent-success);
-  box-shadow: var(--glow-success);
 }
 
 .metric-number {
   font-family: var(--font-display);
-  font-size: 48px;
+  font-size: 42px;
   font-weight: 700;
   line-height: 1;
   color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-label {
-  font-size: 11px;
+  font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.quick-adjust-bar {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.quick-btn {
+  width: 32px;
+  height: 26px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition-fast);
+}
+
+.quick-btn:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.quick-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.hero-details-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
 }
 
 /* Status badge pills */
@@ -235,9 +403,9 @@ const stuckActiveWarning = computed(() => {
 }
 
 .status-occupied {
-  background: rgba(16, 185, 129, 0.1);
+  background: rgba(16, 185, 129, 0.12);
   color: var(--accent-success);
-  border-color: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.25);
 }
 
 .status-vacant {
@@ -257,16 +425,17 @@ const stuckActiveWarning = computed(() => {
 .system-meta {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   border-top: 1px solid var(--border-color);
-  padding-top: 18px;
+  padding-top: 10px;
 }
 
 .meta-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 13px;
+  font-size: 12.5px;
+  gap: 8px;
 }
 
 .meta-label {
@@ -277,13 +446,15 @@ const stuckActiveWarning = computed(() => {
   font-family: var(--font-sans);
   color: var(--text-primary);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .system-state-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   padding: 2px 8px;
   border-radius: var(--radius-sm);
@@ -291,9 +462,9 @@ const stuckActiveWarning = computed(() => {
 }
 
 .state-offline {
-  background: rgba(244, 63, 94, 0.1);
+  background: rgba(244, 63, 94, 0.12);
   color: var(--accent-danger);
-  border-color: rgba(244, 63, 94, 0.2);
+  border-color: rgba(244, 63, 94, 0.25);
 }
 
 .state-idle {
@@ -303,10 +474,10 @@ const stuckActiveWarning = computed(() => {
 }
 
 .state-active {
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(99, 102, 241, 0.12);
   color: var(--accent-primary);
-  border-color: rgba(99, 102, 241, 0.2);
-  box-shadow: 0 0 10px rgba(99, 102, 241, 0.15);
+  border-color: rgba(99, 102, 241, 0.25);
+  box-shadow: 0 0 10px rgba(99, 102, 241, 0.18);
 }
 
 .pulse-dot {
@@ -328,6 +499,35 @@ const stuckActiveWarning = computed(() => {
   font-weight: 500;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.pipeline-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pipeline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+}
+
+.chip-k {
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+}
+
+.chip-v {
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 
 .health-banner {
@@ -352,12 +552,12 @@ const stuckActiveWarning = computed(() => {
 }
 
 .telemetry-strip {
-  margin-top: 16px;
-  padding-top: 14px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--border-color);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 8px;
 }
 
 .telemetry-item {
@@ -371,8 +571,13 @@ const stuckActiveWarning = computed(() => {
   min-width: 0;
 }
 
+.telemetry-item.highlighted {
+  border-color: rgba(99, 102, 241, 0.4);
+  background: rgba(99, 102, 241, 0.08);
+}
+
 .telemetry-label {
-  font-size: 10px;
+  font-size: 9.5px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);

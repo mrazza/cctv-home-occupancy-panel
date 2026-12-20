@@ -1,9 +1,9 @@
 <template>
   <div class="toast-container">
     <TransitionGroup name="toast">
-      <div 
-        v-for="toast in toasts" 
-        :key="toast.id" 
+      <div
+        v-for="toast in toasts"
+        :key="toast.id"
         :class="['toast-card', `toast-${toast.type}`]"
         role="alert"
       >
@@ -19,7 +19,16 @@
           </svg>
         </span>
         <span class="toast-message">{{ toast.message }}</span>
-        <button class="toast-close" @click="$emit('dismiss', toast.id)" aria-label="Dismiss notification">
+        <button
+          v-if="toast.action"
+          type="button"
+          class="toast-action-btn"
+          data-testid="toast-action-btn"
+          @click="handleAction(toast)"
+        >
+          {{ toast.action.label }}
+        </button>
+        <button type="button" class="toast-close" @click="$emit('dismiss', toast.id)" aria-label="Dismiss notification">
           &times;
         </button>
       </div>
@@ -34,9 +43,14 @@ defineProps<{
   toasts: Toast[]
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'dismiss', id: string): void
 }>()
+
+const handleAction = (toast: Toast) => {
+  toast.action!.onClick()
+  emit('dismiss', toast.id)
+}
 </script>
 
 <style scoped>
@@ -48,37 +62,38 @@ defineEmits<{
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 380px;
+  max-width: 390px;
   width: 100%;
+  pointer-events: none;
 }
 
 .toast-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px;
+  padding: 13px 15px;
   border-radius: var(--radius-md);
   background: var(--bg-secondary);
   border: 1px solid var(--border-glass);
   box-shadow: var(--shadow-lg);
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: 13.5px;
   pointer-events: auto;
 }
 
 .toast-success {
   border-left: 4px solid var(--accent-success);
-  box-shadow: var(--shadow-lg), rgba(16, 185, 129, 0.05) 0px 4px 20px;
+  box-shadow: var(--shadow-lg), rgba(16, 185, 129, 0.08) 0px 4px 20px;
 }
 
 .toast-error {
   border-left: 4px solid var(--accent-danger);
-  box-shadow: var(--shadow-lg), rgba(244, 63, 94, 0.05) 0px 4px 20px;
+  box-shadow: var(--shadow-lg), rgba(244, 63, 94, 0.08) 0px 4px 20px;
 }
 
 .toast-info {
   border-left: 4px solid var(--accent-info);
-  box-shadow: var(--shadow-lg), rgba(14, 165, 233, 0.05) 0px 4px 20px;
+  box-shadow: var(--shadow-lg), rgba(14, 165, 233, 0.08) 0px 4px 20px;
 }
 
 .toast-icon {
@@ -102,6 +117,23 @@ defineEmits<{
   font-family: var(--font-sans);
   font-weight: 500;
   line-height: 1.4;
+}
+
+.toast-action-btn {
+  background: rgba(99, 102, 241, 0.18);
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast);
+}
+
+.toast-action-btn:hover {
+  background: rgba(99, 102, 241, 0.3);
 }
 
 .toast-close {

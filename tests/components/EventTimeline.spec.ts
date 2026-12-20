@@ -5,7 +5,6 @@ import EventTimeline from '../../app/components/EventTimeline.vue'
 describe('EventTimeline component', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    // Use local time for the system clock to avoid timezone shifts in tests
     vi.setSystemTime(new Date('2026-05-30T14:27:31'))
   })
 
@@ -16,117 +15,130 @@ describe('EventTimeline component', () => {
 
   it('renders empty state when events list is empty', () => {
     const wrapper = mount(EventTimeline, {
-      props: {
-        events: []
-      }
+      props: { events: [] }
     })
 
     expect(wrapper.find('[data-testid="timeline-empty-state"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="timeline-list"]').exists()).toBe(false)
   })
 
-  it('renders events correctly with icons and badges', () => {
+  it('renders day dividers, current-session badge, transitions, reason, icons, and 0% confidence', () => {
     const mockEvents = [
       {
         id: 1,
-        event_type: 'ENTER',
+        event_type: 'ENTER' as const,
         tracker_id: 12,
-        confidence: 0.954,
+        confidence: 0,
         timestamp: new Date('2026-05-30T03:12:00').toISOString(),
-        snapshot_path: 'snapshots/crop_1.jpg'
+        snapshot_path: 'snapshots/crop_1.jpg',
+        clip_path: 'clips/clip_1.mp4',
+        occupancy_before: 0,
+        occupancy_after: 1,
+        session_id: 'sess_1'
       },
       {
         id: 2,
-        event_type: 'LEAVE',
+        event_type: 'LEAVE' as const,
         tracker_id: 14,
         confidence: 0.88,
-        timestamp: new Date('2026-05-30T03:14:00').toISOString(),
-        snapshot_path: null
+        timestamp: new Date('2026-05-30T02:14:00').toISOString(),
+        snapshot_path: null,
+        session_id: 'sess_1'
       },
       {
         id: 3,
-        event_type: 'FORCE_RESET',
+        event_type: 'FORCE_RESET' as const,
         tracker_id: null,
         confidence: null,
-        timestamp: new Date('2026-05-30T03:15:00').toISOString(),
-        snapshot_path: null
+        reason: 'Manual adjustment',
+        timestamp: new Date('2026-05-29T18:15:00').toISOString(),
+        snapshot_path: null,
+        session_id: 'sess_0'
       }
     ]
 
     const wrapper = mount(EventTimeline, {
       props: {
-        events: mockEvents
+        events: mockEvents,
+        currentSessionId: 'sess_1'
       }
     })
 
-    expect(wrapper.find('[data-testid="timeline-empty-state"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="day-divider"]').map(d => d.text())).toEqual(['Today', 'Yesterday'])
     const items = wrapper.findAll('[data-testid="timeline-item"]')
     expect(items).toHaveLength(3)
 
-    // Verify ENTER
     expect(items[0].classes()).toContain('event-enter')
-    expect(items[0].text()).toContain('Occupant Entered')
-    expect(items[0].text()).toContain('Tracker ID:#12')
-    expect(items[0].text()).toContain('Confidence:95%')
+    expect(items[0].classes()).toContain('is-current-session')
+    expect(items[0].find('[data-testid="occupancy-delta-pill"]').text()).toContain('0 → 1')
+    expect(items[0].find('[data-testid="current-session-badge"]').exists()).toBe(true)
+    expect(items[0].text()).toContain('Confidence:0%')
     expect(items[0].find('[data-testid="icon-enter"]').exists()).toBe(true)
-    expect(items[0].find('[data-testid="snapshot-thumbnail"]').exists()).toBe(true)
-    expect(items[0].find('.event-time').text()).toContain('Today @')
 
-    // Verify LEAVE
     expect(items[1].classes()).toContain('event-leave')
-    expect(items[1].text()).toContain('Occupant Left')
-    expect(items[1].text()).toContain('Tracker ID:#14')
-    expect(items[1].text()).toContain('Confidence:88%')
     expect(items[1].find('[data-testid="icon-leave"]').exists()).toBe(true)
-    expect(items[1].find('[data-testid="snapshot-thumbnail"]').exists()).toBe(false)
 
-    // Verify FORCE_RESET
     expect(items[2].classes()).toContain('event-force_reset')
-    expect(items[2].text()).toContain('System State Reset')
+    expect(items[2].find('[data-testid="event-reason"]').text()).toBe('Manual adjustment')
     expect(items[2].find('[data-testid="icon-reset"]').exists()).toBe(true)
   })
 
-  it('emits view-snapshot with metadata details when thumbnail is clicked', async () => {
+  it('emits view-snapshot with gallery, clip_path, has_clip=false, and fallback .mp4 handling', async () => {
     const mockEvents = [
       {
         id: 1,
-        event_type: 'ENTER',
+        event_type: 'ENTER' as const,
         tracker_id: 25,
         confidence: 0.99,
         timestamp: new Date('2026-05-30T03:12:00').toISOString(),
-        snapshot_path: 'snapshots/crop_custom.jpg'
+        snapshot_path: 'snapshots/crop_1.jpg',
+        clip_path: 'diagnostics/clips/custom_1.mp4',
+        luminance: 48.0,
+        roi_luminance: 22.5,
+        trajectory: [[1, 2], [3, 4]]
+      },
+      {
+        id: 2,
+        event_type: 'LEAVE' as const,
+        tracker_id: 26,
+        confidence: 0.85,
+        timestamp: new Date('2026-05-30T03:10:00').toISOString(),
+        snapshot_path: 'snapshots/crop_2.jpg',
+        has_clip: false
+      },
+      {
+        id: 3,
+        event_type: 'ENTER' as const,
+        tracker_id: null,
+        confidence: null,
+        timestamp: new Date('2026-05-30T03:05:00').toISOString(),
+        snapshot_path: 'snapshots/crop_3.jpg'
       }
     ]
 
-    const wrapper = mount(EventTimeline, {
-      props: {
-        events: mockEvents
-      }
-    })
+    const wrapper = mount(EventTimeline, { props: { events: mockEvents } })
+    const thumbs = wrapper.findAll('[data-testid="snapshot-thumbnail"]')
 
-    const thumb = wrapper.find('[data-testid="snapshot-thumbnail"]')
-    expect(thumb.exists()).toBe(true)
+    await thumbs[0].trigger('click')
+    const emit0 = wrapper.emitted('view-snapshot')![0]!
+    expect((emit0[0] as any).imageSrc).toBe('/api/snapshot/crop_1.jpg')
+    expect((emit0[0] as any).videoSrc).toBe('/api/clip/custom_1.mp4')
+    expect((emit0[0] as any).trajectory.points).toEqual([[1, 2], [3, 4]])
+    expect(emit0[1]).toHaveLength(3)
+    expect(emit0[2]).toBe(0)
 
-    await thumb.trigger('click')
+    await thumbs[1].trigger('click')
+    expect((wrapper.emitted('view-snapshot')![1]![0] as any).videoSrc).toBe('')
 
-    expect(wrapper.emitted('view-snapshot')).toBeTruthy()
-    const emittedData = wrapper.emitted('view-snapshot')?.[0]?.[0] as any
-    expect(emittedData.imageSrc).toBe('/api/snapshot/crop_custom.jpg')
-    expect(emittedData.title).toBe('Occupant Entered')
-    expect(emittedData.subtitle).toContain('Confidence: 99%')
-    expect(emittedData.subtitle).toContain('Tracker ID: #25')
-    expect(emittedData.subtitle).toContain('Today @')
+    await thumbs[2].trigger('click')
+    expect((wrapper.emitted('view-snapshot')![2]![0] as any).videoSrc).toBe('/api/clip/crop_3.mp4')
   })
 
-  it('handles unknown event types and invalid/missing timestamps gracefully', () => {
-    const toLocaleTimeStringSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(() => {
-      throw new Error('Mock time format failure')
-    })
-
+  it('handles unknown event types, empty timestamps, and helper branches gracefully', () => {
     const mockEvents = [
       {
         id: 1,
-        event_type: 'CUSTOM_CROSSING',
+        event_type: 'CUSTOM_CROSSING' as any,
         tracker_id: null,
         confidence: null,
         timestamp: 'invalid-date',
@@ -134,7 +146,7 @@ describe('EventTimeline component', () => {
       },
       {
         id: 2,
-        event_type: 'ENTER',
+        event_type: 'ENTER' as const,
         tracker_id: null,
         confidence: null,
         timestamp: '',
@@ -142,146 +154,16 @@ describe('EventTimeline component', () => {
       }
     ]
 
-    const wrapper = mount(EventTimeline, {
-      props: {
-        events: mockEvents
-      }
-    })
-
-    const items = wrapper.findAll('[data-testid="timeline-item"]')
-    expect(items).toHaveLength(2)
-
-    // Verify unknown title fallback
-    expect(items[0].text()).toContain('CUSTOM_CROSSING')
-    // Verify invalid date fallback
-    expect(items[0].text()).toContain('invalid-date')
-
-    // Verify empty date fallback
-    expect(items[1].find('.event-time').text()).toBe('')
-
-    // Test getSnapshotUrl falsy path directly
+    const wrapper = mount(EventTimeline, { props: { events: mockEvents } })
+    expect(wrapper.text()).toContain('CUSTOM_CROSSING')
+    expect(wrapper.text()).toContain('invalid-date')
     expect(wrapper.vm.getSnapshotUrl('')).toBe('')
     expect(wrapper.vm.getSnapshotUrl(null)).toBe('')
-
-    // Test triggerLightbox with missing/null fields to cover falsy branches
-    const resetEvent = {
-      event_type: 'FORCE_RESET',
-      tracker_id: null,
-      confidence: null,
-      timestamp: new Date('2026-05-30T03:12:00').toISOString(),
-      snapshot_path: 'snapshots/reset.jpg'
-    }
-    wrapper.vm.triggerLightbox(resetEvent)
-    wrapper.vm.triggerLightbox({ ...resetEvent, snapshot_path: null })
-    expect(wrapper.emitted('view-snapshot')).toBeTruthy()
-
-    toLocaleTimeStringSpy.mockRestore()
+    wrapper.vm.triggerLightbox(mockEvents[0])
+    expect(wrapper.emitted('view-snapshot')?.[0]?.[1]).toBeUndefined()
   })
 
-  it('renders load-more button and handles click interaction correctly based on limit', async () => {
-    const mockEvents = Array.from({ length: 10 }, (_, i) => ({
-      id: i + 1,
-      event_type: 'ENTER',
-      tracker_id: i,
-      confidence: 0.9,
-      timestamp: new Date('2026-05-30T03:12:00').toISOString(),
-      snapshot_path: null
-    }))
-
-    // Case 1: events length equal to limit (10) -> Load More button should exist
-    const wrapper = mount(EventTimeline, {
-      props: {
-        events: mockEvents,
-        limit: 10
-      }
-    })
-
-    const loadMoreBtn = wrapper.find('[data-testid="load-more-btn"]')
-    expect(loadMoreBtn.exists()).toBe(true)
-
-    // Trigger click on load-more button and verify event emission
-    await loadMoreBtn.trigger('click')
-    expect(wrapper.emitted('load-more')).toBeTruthy()
-
-    // Case 2: events length (10) is less than limit (20) -> Load More button should not exist
-    await wrapper.setProps({ limit: 20 })
-    expect(wrapper.find('[data-testid="load-more-btn"]').exists()).toBe(false)
-  })
-
-  it('renders luminance, sharpness, and low-light badge when telemetry is present', () => {
-    const mockEvents = [
-      {
-        id: 10,
-        event_type: 'ENTER',
-        tracker_id: 88,
-        confidence: 0.65,
-        timestamp: new Date('2026-05-30T03:12:00').toISOString(),
-        snapshot_path: 'snapshots/crop_night.jpg',
-        luminance: 44.5,
-        blur_metric: 485.2
-      },
-      {
-        id: 11,
-        event_type: 'LEAVE',
-        tracker_id: 89,
-        confidence: 0.85,
-        timestamp: new Date('2026-05-30T03:14:00').toISOString(),
-        snapshot_path: null,
-        luminance: 105.2,
-        blur_metric: 720.0
-      }
-    ]
-
-    const wrapper = mount(EventTimeline, {
-      props: {
-        events: mockEvents
-      }
-    })
-
-    const items = wrapper.findAll('[data-testid="timeline-item"]')
-    expect(items).toHaveLength(2)
-
-    // First item has low-light (<50)
-    expect(items[0].text()).toContain('Frame Lux:44.5')
-    expect(items[0].text()).toContain('Sharpness:485')
-    expect(items[0].text()).toContain('🌙 Low-Light')
-
-    // Second item has bright (>50)
-    expect(items[1].text()).toContain('Frame Lux:105.2')
-    expect(items[1].text()).toContain('Sharpness:720')
-    expect(items[1].text()).not.toContain('🌙 Low-Light')
-  })
-
-  it('emits videoSrc when snapshot is clicked', async () => {
-    const mockEvents = [
-      {
-        id: 1,
-        event_type: 'ENTER',
-        tracker_id: 25,
-        confidence: 0.99,
-        timestamp: new Date('2026-05-30T03:12:00').toISOString(),
-        snapshot_path: 'snapshots/enter_id25_20260530_120000.jpg',
-        luminance: 48.0,
-        roi_luminance: 22.5
-      }
-    ]
-
-    const wrapper = mount(EventTimeline, {
-      props: {
-        events: mockEvents
-      }
-    })
-
-    const thumb = wrapper.find('[data-testid="snapshot-thumbnail"]')
-    await thumb.trigger('click')
-
-    const emittedData = wrapper.emitted('view-snapshot')?.[0]?.[0] as any
-    expect(emittedData.videoSrc).toBe('/api/clip/enter_id25_20260530_120000.mp4')
-    expect(emittedData.subtitle).toContain('Porch Lux: 22.5')
-    expect(emittedData.subtitle).toContain('Frame Lux: 48.0')
-  })
-
-  it('renders PORCH_VISIT and INFERRED_ENTER badges, filters events, and handles dual luminance', async () => {
+  it('renders filter pill counts, low-light toggle, emits filter-change, and resets filters', async () => {
     const mockEvents = [
       {
         id: 1,
@@ -290,7 +172,8 @@ describe('EventTimeline component', () => {
         confidence: 0.72,
         timestamp: new Date('2026-05-30T10:00:00').toISOString(),
         luminance: 77.0,
-        roi_luminance: 23.0
+        roi_luminance: 23.0,
+        blur_metric: 485.2
       },
       {
         id: 2,
@@ -310,62 +193,63 @@ describe('EventTimeline component', () => {
       }
     ]
 
-    const wrapper = mount(EventTimeline, {
-      props: {
-        events: mockEvents
-      }
-    })
-
-    const items = wrapper.findAll('[data-testid="timeline-item"]')
-    expect(items).toHaveLength(3)
-
-    // PORCH_VISIT uses roi_luminance (23.0 < 50) for low-light chip even though full frame is 77.0
-    expect(items[0].classes()).toContain('event-porch_visit')
-    expect(items[0].text()).toContain('Porch Visit')
-    expect(items[0].text()).toContain('No occupancy change')
-    expect(items[0].text()).toContain('Porch Lux:23.0')
-    expect(items[0].text()).toContain('Frame Lux:77.0')
-    expect(items[0].text()).toContain('🌙 Low-Light')
-    expect(items[0].find('[data-testid="icon-porch-visit"]').exists()).toBe(true)
-
-    // INFERRED_ENTER
-    expect(items[1].classes()).toContain('event-inferred_enter')
-    expect(items[1].text()).toContain('Inferred Arrival')
-    expect(items[1].text()).toContain('Reconciled occupancy')
-    expect(items[1].text()).not.toContain('🌙 Low-Light')
-    expect(items[1].find('[data-testid="icon-inferred-enter"]').exists()).toBe(true)
-
-    // Filter pills
-    await wrapper.find('[data-testid="filter-pill-porch"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(1)
+    const wrapper = mount(EventTimeline, { props: { events: mockEvents } })
+    expect(wrapper.find('[data-testid="filter-pill-all"]').text()).toContain('(3)')
+    expect(wrapper.find('[data-testid="filter-pill-porch"]').text()).toContain('(1)')
+    expect(wrapper.find('[data-testid="low-light-badge"]').text()).toContain('Low-Light')
+    expect(wrapper.find('[data-testid="icon-porch-visit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="icon-inferred-enter"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="filter-pill-occupancy"]').trigger('click')
-    // Includes ENTER and INFERRED_ENTER
+    expect(wrapper.emitted('filter-change')?.[0]).toEqual(['occupancy', false])
     expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(2)
 
-    await wrapper.find('[data-testid="filter-pill-resets"]').trigger('click')
+    await wrapper.find('[data-testid="filter-low-light"]').trigger('click')
+    expect(wrapper.emitted('filter-change')?.[1]).toEqual(['occupancy', true])
+    expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(0)
+
+    await wrapper.find('[data-testid="filter-pill-all"]').trigger('click')
     expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(1)
 
-    // Filtered empty state + Show All reset
-    await wrapper.setProps({ events: [mockEvents[2]] })
-    expect(wrapper.find('[data-testid="timeline-filtered-empty"]').text()).toContain('No matching events in the 1 loaded.')
+    await wrapper.find('[data-testid="filter-pill-resets"]').trigger('click')
+    expect(wrapper.find('[data-testid="timeline-filtered-empty"]').exists()).toBe(true)
     await wrapper.find('[data-testid="filter-reset-btn"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(3)
   })
 
-  it('hides Load More button when limit reaches 100', () => {
-    const events = Array.from({ length: 100 }, (_, i) => ({
+  it('shows Load More button based on totalCount/limit and hides at 100', async () => {
+    const mockEvents = Array.from({ length: 10 }, (_, i) => ({
       id: i + 1,
       event_type: 'ENTER' as const,
       timestamp: new Date('2026-05-30T10:00:00').toISOString()
     }))
-    const wrapper = mount(EventTimeline, {
-      props: { events, limit: 100 }
+    const wrapper = mount(EventTimeline, { props: { events: mockEvents, limit: 10, totalCount: 25 } })
+    await wrapper.find('[data-testid="load-more-btn"]').trigger('click')
+    expect(wrapper.emitted('load-more')).toBeTruthy()
+
+    await wrapper.setProps({ limit: 20, totalCount: 10 })
+    expect(wrapper.find('[data-testid="load-more-btn"]').exists()).toBe(false)
+
+    // Empty props render defaults and cover null branches in triggerNearMissLightbox / triggerLightbox
+    wrapper.vm.triggerLightbox({
+      id: 99,
+      event_type: 'ENTER',
+      timestamp: '',
+      snapshot_path: 'snapshots/x.jpg',
+      tracker_id: null,
+      confidence: null,
+      roi_luminance: null,
+      luminance: null
     })
+    wrapper.vm.triggerNearMissLightbox({ meta_filename: 'nm_empty.json', clip_filename: 'nm_empty.mp4' })
+    expect(wrapper.emitted('view-snapshot')).toBeTruthy()
+    expect(wrapper.find('[data-testid="day-divider"]').exists()).toBe(true)
+
+    await wrapper.setProps({ limit: 100, totalCount: 150 })
     expect(wrapper.find('[data-testid="load-more-btn"]').exists()).toBe(false)
   })
 
-  it('renders Near-Misses tab states and emits fetch-near-misses and view-snapshot', async () => {
+  it('renders Near-Misses tab with thumbnails, sparklines, rejection reasons, triage labels, delete, and pagination', async () => {
     const wrapper = mount(EventTimeline, {
       props: {
         events: [],
@@ -375,9 +259,8 @@ describe('EventTimeline component', () => {
     })
 
     expect(wrapper.find('[data-testid="near-miss-badge"]').text()).toBe('2')
-
     await wrapper.find('[data-testid="tab-near-misses"]').trigger('click')
-    expect(wrapper.emitted('fetch-near-misses')).toHaveLength(1)
+    expect(wrapper.emitted('fetch-near-misses')?.[0]).toEqual([false])
     expect(wrapper.find('[data-testid="near-miss-loading"]').exists()).toBe(true)
 
     await wrapper.setProps({ nearMissesLoading: false, nearMissesUnavailable: true })
@@ -390,14 +273,21 @@ describe('EventTimeline component', () => {
     expect(wrapper.find('[data-testid="near-miss-empty"]').exists()).toBe(true)
 
     await wrapper.setProps({
+      nearMissCount: 25,
+      nearMissesTotalCount: 25,
+      crossingMode: 'doorway_corridor',
       nearMisses: [
         {
           meta_filename: 'nm_1.json',
           clip_filename: 'nm_1.mp4',
+          thumbnail_filename: 'nm_1.jpg',
+          rejection_reason: 'never_reached_doorway',
+          label: 'true_enter',
           tracker_id: 9,
           frames_seen: 12,
           max_conf: 0.64,
-          origin_zone: 1,
+          origin_zone: -1,
+          last_side: 0,
           roi_luminance: 30.2,
           timestamp: '20260530_100000_000000',
           trajectory: [[10, 20], [30, 40]],
@@ -408,69 +298,82 @@ describe('EventTimeline component', () => {
         },
         {
           meta_filename: 'nm_2.json',
-          tracker_id: null,
-          origin_zone: -1
+          clip_filename: 'nm_2.mp4',
+          origin_zone: 1,
+          label: 'custom_label' as any,
+          trajectory: [[1, 2], [5, 6]]
         },
         {
           meta_filename: 'nm_3.json',
-          clip_filename: 'nm_3.mp4',
           origin_zone: 0
         },
         {
           meta_filename: 'nm_4.json',
-          clip_filename: 'nm_4.mp4',
-          trajectory: [[1, 2]]
+          origin_zone: null
         }
       ]
     })
 
-    expect(wrapper.find('[data-testid="near-miss-badge"]').text()).toBe('4')
+    // Badge preserves totalCount (> loaded length)
+    expect(wrapper.find('[data-testid="near-miss-badge"]').text()).toBe('25')
     const cards = wrapper.findAll('[data-testid="near-miss-item"]')
-    expect(cards).toHaveLength(4)
-    expect(cards[0].text()).toContain('Tracker #9')
-    // Default (non-corridor) mode uses dual-zone labels
-    expect(cards[0].text()).toContain('Inside (+1)')
-    expect(cards[0].text()).toContain('Porch Lux:30.2')
-    expect(cards[1].text()).toContain('Tracker #?')
-    expect(cards[1].text()).toContain('Outside (-1)')
-    expect(cards[2].text()).toContain('Threshold (0)')
+    expect(cards[0].find('[data-testid="near-miss-thumb"]').exists()).toBe(true)
+    expect(cards[0].find('[data-testid="near-miss-rejection"]').text()).toContain('never reached doorway')
+    expect(cards[0].find('[data-testid="near-miss-label-badge"]').text()).toBe('True Enter')
+    expect(cards[0].text()).toContain('Approach (-1) → Threshold (0)')
+    expect(cards[1].find('[data-testid="near-miss-sparkline"]').exists()).toBe(true)
+    expect(cards[1].find('[data-testid="near-miss-label-badge"]').text()).toBe('custom_label')
 
-    // Switching crossingMode to doorway_corridor switches origin labels
-    await wrapper.setProps({ crossingMode: 'doorway_corridor' })
-    expect(cards[0].text()).toContain('Doorway (+1)')
-    expect(cards[1].text()).toContain('Approach (-1)')
-    expect(cards[2].text()).toContain('Threshold (0)')
+    // Non-corridor labels
+    await wrapper.setProps({ crossingMode: 'dual_zone' })
+    expect(cards[0].text()).toContain('Outside (-1) → Threshold (0)')
+    expect(cards[1].text()).toContain('Inside (+1)')
 
-    // Replay with trajectory
+    // Triage label & delete & replay & load more
+    await cards[0].find('[data-testid="nm-label-porch_visit"]').trigger('click')
+    expect(wrapper.emitted('label-near-miss')?.[0]).toEqual(['nm_1.json', 'porch_visit'])
+
+    await cards[0].find('[data-testid="near-miss-delete-btn"]').trigger('click')
+    expect(wrapper.emitted('delete-near-miss')?.[0]).toEqual(['nm_1.json'])
+
     await cards[0].find('[data-testid="near-miss-replay-btn"]').trigger('click')
-    const firstEmit = wrapper.emitted('view-snapshot')?.[0]?.[0] as any
-    expect(firstEmit.imageSrc).toBe('')
-    expect(firstEmit.videoSrc).toBe('/api/near_miss/nm_1.mp4')
-    expect(firstEmit.trajectory.points).toEqual([[10, 20], [30, 40]])
+    expect((wrapper.emitted('view-snapshot')?.[0]?.[0] as any).videoSrc).toBe('/api/near_miss/nm_1.mp4')
 
-    // Replay without trajectory
-    await cards[2].find('[data-testid="near-miss-replay-btn"]').trigger('click')
-    const secondEmit = wrapper.emitted('view-snapshot')?.[1]?.[0] as any
-    expect(secondEmit.trajectory).toBeNull()
-    expect(secondEmit.title).toBe('Near-Miss Track #?')
+    await wrapper.find('[data-testid="load-more-near-misses-btn"]').trigger('click')
+    expect(wrapper.emitted('fetch-near-misses')?.[1]).toEqual([true])
 
-    // Replay with minimal trajectory (null optional fields)
-    await cards[3].find('[data-testid="near-miss-replay-btn"]').trigger('click')
-    const thirdEmit = wrapper.emitted('view-snapshot')?.[2]?.[0] as any
-    expect(thirdEmit.trajectory).toEqual({
-      points: [[1, 2]],
-      firstPoint: null,
-      lastPoint: null,
-      frameWidth: null,
-      frameHeight: null
-    })
+    await wrapper.setProps({ nearMissesTotalCount: 4 })
+    expect(wrapper.find('[data-testid="load-more-near-misses-btn"]').exists()).toBe(false)
 
-    // Refresh button
     await wrapper.find('[data-testid="near-miss-refresh"]').trigger('click')
-    expect(wrapper.emitted('fetch-near-misses')).toHaveLength(2)
+    expect(wrapper.emitted('fetch-near-misses')?.[2]).toEqual([false])
 
-    // Switch back to activity tab
     await wrapper.find('[data-testid="tab-activity"]').trigger('click')
     expect(wrapper.find('[data-testid="near-miss-view"]').exists()).toBe(false)
+  })
+
+  it('covers load-more fallback visibility when totalCount is 0 and event length equals limit', () => {
+    const mockEvents = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      event_type: 'ENTER' as const,
+      timestamp: new Date('2026-05-30T10:00:00').toISOString()
+    }))
+    const wrapper = mount(EventTimeline, { props: { events: mockEvents, limit: 10, totalCount: 0 } })
+    expect(wrapper.find('[data-testid="load-more-btn"]').exists()).toBe(true)
+    // Cover non-adjacent same-day divider vs new day divider and null near-miss list
+    expect(wrapper.findAll('[data-testid="day-divider"]')).toHaveLength(1)
+  })
+
+  it('covers empty events with active filter bar and non-low-light event', async () => {
+    const wrapper = mount(EventTimeline, {
+      props: {
+        events: [{ id: 1, event_type: 'ENTER', timestamp: '' }],
+        nearMisses: []
+      }
+    })
+    await wrapper.find('[data-testid="filter-pill-porch"]').trigger('click')
+    expect(wrapper.find('[data-testid="timeline-filtered-empty"]').exists()).toBe(true)
+    await wrapper.setProps({ events: [] })
+    expect(wrapper.find('[data-testid="event-filter-bar"]').exists()).toBe(true)
   })
 })

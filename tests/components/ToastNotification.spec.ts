@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ToastNotification from '../../app/components/ToastNotification.vue'
 
@@ -62,5 +62,28 @@ describe('ToastNotification component', () => {
 
     expect(wrapper.emitted('dismiss')).toBeTruthy()
     expect(wrapper.emitted('dismiss')?.[0]).toEqual(['custom-toast-id-999'])
+  })
+
+  it('renders optional action button, invokes callback, and dismisses toast', async () => {
+    const onClick = vi.fn()
+    const wrapper = mount(ToastNotification, {
+      props: {
+        toasts: [
+          {
+            id: 'undo-1',
+            message: 'Added 1 occupant.',
+            type: 'success',
+            action: { label: 'Undo', onClick }
+          }
+        ]
+      }
+    })
+
+    const actionBtn = wrapper.find('[data-testid="toast-action-btn"]')
+    expect(actionBtn.text()).toBe('Undo')
+    await actionBtn.trigger('click')
+
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('dismiss')?.[0]).toEqual(['undo-1'])
   })
 })
