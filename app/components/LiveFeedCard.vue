@@ -55,6 +55,7 @@
         :download="downloadFilename"
         class="toolbar-btn"
         data-testid="feed-download-btn"
+        @click="refreshDownloadFilename"
       >
         Save Frame
       </a>
@@ -71,6 +72,7 @@
       data-testid="live-feed-container"
     >
       <img
+        v-if="!isExpanded || !useMjpeg"
         :src="displayedSrc"
         alt="CCTV Live Stream Feed"
         class="video-feed"
@@ -309,11 +311,16 @@ const buildQueryString = (includeTimestamp: boolean) => {
   return params.toString()
 }
 
-const downloadHref = computed(() => `/api/frame?${buildQueryString(false)}`)
-const downloadFilename = computed(() => {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  return `cctv-frame-${stamp}.jpg`
+const downloadHref = computed(() => {
+  const qs = buildQueryString(false)
+  return qs ? `/api/frame?${qs}` : '/api/frame'
 })
+const makeDownloadFilename = () =>
+  `cctv-frame-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`
+const downloadFilename = ref(makeDownloadFilename())
+const refreshDownloadFilename = () => {
+  downloadFilename.value = makeDownloadFilename()
+}
 
 const loadNextFrame = (force = false) => {
   if (isPaused.value && !force) return

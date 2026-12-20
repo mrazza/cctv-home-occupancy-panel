@@ -52,16 +52,21 @@ export default defineEventHandler(async (event) => {
 
   // Extract target subpath by removing the '/api' prefix (e.g. '/api/status' -> '/status')
   const subpath = event.path.replace(/^\/api/, '')
+  const pathname = subpath.split('?')[0] || ''
 
-  // Reject traversal and protocol-relative paths
-  if (subpath.includes('..') || subpath.includes('\\') || subpath.startsWith('//')) {
+  // Reject traversal, encoded traversal, and protocol-relative paths
+  if (
+    subpath.includes('..') ||
+    subpath.includes('\\') ||
+    subpath.startsWith('//') ||
+    /%2e%2e|%2f|%5c/i.test(pathname)
+  ) {
     throw createError({
       statusCode: 400,
       statusMessage: 'Invalid API path.'
     })
   }
 
-  const pathname = subpath.split('?')[0] || ''
   if (!isAllowedApiPath(pathname)) {
     throw createError({
       statusCode: 404,
@@ -78,7 +83,7 @@ export default defineEventHandler(async (event) => {
     const req = event.node?.req
     const res = event.node?.res
     const onClientClose = () => controller.abort()
-    req?.on('close', onClientClose)
+    res?.on('close', onClientClose)
 
     const stream: ActiveStream = {
       controller,
@@ -110,7 +115,7 @@ export default defineEventHandler(async (event) => {
       })
     } finally {
       activeStreams.delete(stream)
-      req?.off('close', onClientClose)
+      res?.off('close', onClientClose)
     }
   }
 

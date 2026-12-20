@@ -208,7 +208,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useSafeConfig } from './composables/useSafeConfig'
 import { useOccupancy } from './composables/useOccupancy'
 import { formatTime, formatDuration } from './utils/formatTime'
@@ -311,6 +311,10 @@ const handleRetry = async () => {
   showDiagnostics.value = false
 }
 
+const syncFullscreen = () => {
+  isFullscreen.value = Boolean(document.fullscreenElement)
+}
+
 const toggleFullscreen = async () => {
   if (!document.fullscreenElement) {
     await document.documentElement.requestFullscreen?.()
@@ -320,6 +324,14 @@ const toggleFullscreen = async () => {
     isFullscreen.value = false
   }
 }
+
+onMounted(() => {
+  document.addEventListener('fullscreenchange', syncFullscreen)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('fullscreenchange', syncFullscreen)
+})
 </script>
 
 <style scoped>
