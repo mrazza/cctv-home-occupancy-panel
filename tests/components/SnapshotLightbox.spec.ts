@@ -233,11 +233,13 @@ describe('SnapshotLightbox component', () => {
     await wrapper.vm.$nextTick()
     expect(overlay?.querySelector('[data-testid="trajectory-svg"]')).toBeNull()
 
-    // Error on video-only stays on video tab with visible badge
+    // Error on video-only stays on video tab with visible badge and hides trajectory overlay/toggle
     wrapper.vm.handleVideoError()
     await wrapper.vm.$nextTick()
     expect(wrapper.vm.activeTab).toBe('video')
     expect(overlay?.querySelector('[data-testid="video-error-badge"]')).not.toBeNull()
+    expect(overlay?.querySelector('[data-testid="trajectory-svg"]')).toBeNull()
+    expect(overlay?.querySelector('[data-testid="trajectory-toggle"]')).toBeNull()
   })
 
   it('falls back to video element dimensions for trajectory SVG without firstPoint', async () => {

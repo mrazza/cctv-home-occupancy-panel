@@ -271,6 +271,7 @@ const props = withDefaults(
     nearMissesUnavailable?: boolean
     nearMissesError?: string | null
     nearMissCount?: number | null
+    crossingMode?: string | null
   }>(),
   {
     events: () => [],
@@ -279,7 +280,8 @@ const props = withDefaults(
     nearMissesLoading: false,
     nearMissesUnavailable: false,
     nearMissesError: null,
-    nearMissCount: null
+    nearMissCount: null,
+    crossingMode: null
   }
 )
 
@@ -308,7 +310,9 @@ const filterPills: { id: FilterId; label: string }[] = [
 const filteredEvents = computed(() => {
   switch (activeFilter.value) {
     case 'occupancy':
-      return props.events.filter(e => e.event_type === 'ENTER' || e.event_type === 'LEAVE')
+      return props.events.filter(
+        e => e.event_type === 'ENTER' || e.event_type === 'LEAVE' || e.event_type === 'INFERRED_ENTER'
+      )
     case 'porch':
       return props.events.filter(e => e.event_type === 'PORCH_VISIT')
     case 'resets':
@@ -348,8 +352,9 @@ const eventSubtitleBadge = (type: string) => {
 }
 
 const formatOriginZone = (zone: number) => {
-  if (zone === 1) return 'Doorway (+1)'
-  if (zone === -1) return 'Approach (-1)'
+  const isCorridor = props.crossingMode === 'doorway_corridor'
+  if (zone === 1) return isCorridor ? 'Doorway (+1)' : 'Inside (+1)'
+  if (zone === -1) return isCorridor ? 'Approach (-1)' : 'Outside (-1)'
   return 'Threshold (0)'
 }
 

@@ -102,7 +102,6 @@
               <span class="legend-title">Corridor:</span>
               <span class="legend-item"><span class="legend-dot green"></span>Doorway (+1)</span>
               <span class="legend-item"><span class="legend-dot orange"></span>Approach (-1)</span>
-              <span class="legend-item"><span class="legend-dot cyan"></span>Detection ROI</span>
             </template>
             <template v-else-if="showTripwire">
               <span class="legend-title">Dual-Zone:</span>
@@ -111,6 +110,7 @@
               <span class="legend-item"><span class="legend-dot orange"></span>Outside (-1)</span>
               <span class="legend-item"><span class="legend-dot red"></span>Anchor</span>
             </template>
+            <span v-if="showRoi || (showTripwire && isCorridorMode)" class="legend-item"><span class="legend-dot cyan"></span>Detection ROI</span>
             <span v-if="showRoi" class="legend-item"><span class="legend-dot yellow"></span>Motion ROI</span>
           </div>
 
