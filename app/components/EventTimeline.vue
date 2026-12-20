@@ -39,7 +39,7 @@
           @click="selectFilter(pill.id)"
           :data-testid="`filter-pill-${pill.id}`"
         >
-          {{ pill.label }} ({{ pill.count }})
+          {{ pill.label }}<template v-if="isUnfiltered"> ({{ pill.count }})</template>
         </button>
         <button
           type="button"
@@ -276,7 +276,7 @@
           <div class="nm-body">
             <img
               v-if="item.thumbnail_filename"
-              :src="`/api/near_miss/thumb/${item.thumbnail_filename}`"
+              :src="`/api/near_miss/thumb/${encodeURIComponent(item.thumbnail_filename)}`"
               alt="Near-miss thumbnail"
               class="nm-thumb"
               data-testid="near-miss-thumb"
@@ -443,6 +443,8 @@ const matchesFilter = (event: CctvEvent, filter: EventFilterId) => {
       return true
   }
 }
+
+const isUnfiltered = computed(() => activeFilter.value === 'all' && !lowLightOnly.value)
 
 const filterPills = computed(() => [
   { id: 'all' as EventFilterId, label: 'All', count: props.events.length },
@@ -639,7 +641,7 @@ const triggerNearMissLightbox = (item: NearMissItem) => {
 
   emit('view-snapshot', {
     imageSrc: '',
-    videoSrc: `/api/near_miss/${item.clip_filename}`,
+    videoSrc: `/api/near_miss/${encodeURIComponent(item.clip_filename!)}`,
     title: `Near-Miss Track #${item.tracker_id ?? '?'}`,
     subtitle,
     metaPills,

@@ -124,7 +124,7 @@
                 <template v-if="canShowZones && showZones && geometry">
                   <polygon
                     v-if="geometry.detection_roi?.length"
-                    :points="formatPoints(geometry.detection_roi)"
+                    :points="formatGeometryPoints(geometry.detection_roi)"
                     fill="none"
                     stroke="#00ffff"
                     stroke-width="2"
@@ -133,7 +133,7 @@
                   />
                   <polygon
                     v-if="geometry.motion_roi?.length"
-                    :points="formatPoints(geometry.motion_roi)"
+                    :points="formatGeometryPoints(geometry.motion_roi)"
                     fill="none"
                     stroke="#ffff00"
                     stroke-width="2"
@@ -142,7 +142,7 @@
                   />
                   <polygon
                     v-if="geometry.approach_zone?.length"
-                    :points="formatPoints(geometry.approach_zone)"
+                    :points="formatGeometryPoints(geometry.approach_zone)"
                     fill="rgba(255,140,0,0.12)"
                     stroke="#ff8c00"
                     stroke-width="2"
@@ -150,18 +150,18 @@
                   />
                   <polygon
                     v-if="geometry.doorway_zone?.length"
-                    :points="formatPoints(geometry.doorway_zone)"
+                    :points="formatGeometryPoints(geometry.doorway_zone)"
                     fill="rgba(0,230,100,0.12)"
                     stroke="#00e664"
                     stroke-width="2"
                     data-testid="zone-doorway"
                   />
                   <line
-                    v-if="geometry.tripwire_line && geometry.tripwire_line.length >= 2"
-                    :x1="geometry.tripwire_line[0][0]"
-                    :y1="geometry.tripwire_line[0][1]"
-                    :x2="geometry.tripwire_line[1][0]"
-                    :y2="geometry.tripwire_line[1][1]"
+                    v-if="scaledTripwire"
+                    :x1="scaledTripwire[0][0]"
+                    :y1="scaledTripwire[0][1]"
+                    :x2="scaledTripwire[1][0]"
+                    :y2="scaledTripwire[1][1]"
                     stroke="#ffd700"
                     stroke-width="3"
                     data-testid="zone-tripwire"
@@ -348,6 +348,23 @@ const canShowZones = computed(() =>
 
 const formatPoints = (points: number[][]) =>
   points.map(p => `${p[0]},${p[1]}`).join(' ')
+
+const scalePoint = (p: number[]): [number, number] =>
+  props.geometry?.coordinate_space === 'normalized'
+    ? [p[0]! * svgWidth.value, p[1]! * svgHeight.value]
+    : [p[0]!, p[1]!]
+
+const formatGeometryPoints = (points: number[][]) =>
+  points.map((p) => {
+    const [x, y] = scalePoint(p)
+    return `${x},${y}`
+  }).join(' ')
+
+const scaledTripwire = computed(() =>
+  props.geometry?.tripwire_line && props.geometry.tripwire_line.length >= 2
+    ? [scalePoint(props.geometry.tripwire_line[0]!), scalePoint(props.geometry.tripwire_line[1]!)]
+    : null
+)
 
 const polylinePoints = computed(() => formatPoints(props.trajectory!.points))
 const trajectoryFirstPoint = computed(() => props.trajectory?.firstPoint ?? null)

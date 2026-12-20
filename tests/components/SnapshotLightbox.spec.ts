@@ -224,6 +224,31 @@ describe('SnapshotLightbox component', () => {
       expect(wrapper.vm.hasGeometry).toBe(true)
     }
 
+    // Normalized coordinate space scales polygons and tripwire_line to svgWidth x svgHeight
+    await wrapper.setProps({
+      isOpen: true,
+      imageSrc: '',
+      videoSrc: '/api/near_miss/nm_norm.mp4',
+      trajectory: { points: [[100, 100], [200, 200]], frameWidth: 800, frameHeight: 400 },
+      geometry: {
+        coordinate_space: 'normalized',
+        detection_roi: [[0.1, 0.2], [0.9, 0.2], [0.9, 0.8]],
+        tripwire_line: [[0.25, 0.5], [0.75, 0.5]]
+      }
+    })
+    await wrapper.vm.$nextTick()
+    const normOverlay = document.body.querySelector('.overlay-backdrop')!
+    ;(normOverlay.querySelector('[data-testid="zones-overlay-toggle"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(normOverlay.querySelector('[data-testid="zone-detection-roi"]')?.getAttribute('points')).toBe('80,80 720,80 720,320')
+    expect(normOverlay.querySelector('[data-testid="zone-tripwire"]')?.getAttribute('x1')).toBe('200')
+    expect(normOverlay.querySelector('[data-testid="zone-tripwire"]')?.getAttribute('y2')).toBe('200')
+
+    // Geometry without tripwire_line evaluates scaledTripwire to null cleanly while Zones overlay is visible
+    await wrapper.setProps({ geometry: { coordinate_space: 'pixel', doorway_zone: [[10, 10], [50, 50]] } })
+    await wrapper.vm.$nextTick()
+    expect(normOverlay.querySelector('[data-testid="zone-tripwire"]')).toBeNull()
+
     // Cover resetMediaState when closed (isOpen false)
     await wrapper.setProps({ isOpen: false })
     await wrapper.setProps({ videoSrc: '/api/clip/ignored-while-closed.mp4' })

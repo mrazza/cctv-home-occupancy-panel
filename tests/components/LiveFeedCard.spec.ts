@@ -134,30 +134,51 @@ describe('LiveFeedCard component', () => {
     const wrapper = mount(LiveFeedCard, { props: { status: baseStatus } })
     MockImage.instances[0]!.triggerLoad()
 
+    // Download href omits trailing ? when no toggles active and refreshes filename on click
+    const downloadLink = wrapper.find('[data-testid="feed-download-btn"]')
+    expect(downloadLink.attributes('href')).toBe('/api/frame')
+    vi.advanceTimersByTime(1000)
+    await downloadLink.trigger('click')
+    const firstFilename = downloadLink.attributes('download')
+    vi.advanceTimersByTime(1000)
+    await downloadLink.trigger('click')
+    expect(downloadLink.attributes('download')).not.toBe(firstFilename)
+
     await wrapper.find('[data-testid="tripwire-toggle-label"] input').setValue(true)
-    MockImage.instances[1]!.triggerLoad()
+    MockImage.instances[MockImage.instances.length - 1]!.triggerLoad()
     await wrapper.vm.$nextTick()
+    expect(downloadLink.attributes('href')).toBe('/api/frame?draw_tripwire=true')
     expect(wrapper.find('[data-testid="inline-zone-legend"]').text()).toContain('Dual-Zone:')
     expect(wrapper.find('[data-testid="live-feed-img"]').attributes('src')).toContain('draw_tripwire=true')
 
     await wrapper.find('[data-testid="roi-toggle-label"] input').setValue(true)
-    MockImage.instances[2]!.triggerLoad()
+    MockImage.instances[MockImage.instances.length - 1]!.triggerLoad()
     await wrapper.find('[data-testid="enhance-toggle-label"] input').setValue(true)
-    MockImage.instances[3]!.triggerLoad()
+    MockImage.instances[MockImage.instances.length - 1]!.triggerLoad()
     await wrapper.vm.$nextTick()
     const src = wrapper.find('[data-testid="live-feed-img"]').attributes('src')!
     expect(src).toContain('draw_roi=true')
     expect(src).toContain('enhance_low_light=true')
 
-    // Enable MJPEG stream
+    // Enable MJPEG stream and verify card <img> unmounts while expanded (1 viewer slot)
     await wrapper.find('[data-testid="mjpeg-toggle-label"] input').setValue(true)
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-testid="live-feed-img"]').attributes('src')).toContain('/api/stream/mjpeg?')
+
+    await wrapper.find('[data-testid="live-feed-container"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="live-feed-img"]').exists()).toBe(false)
+    const expandedImg = document.body.querySelector('[data-testid="expanded-feed-img"]') as HTMLImageElement
+    expect(expandedImg.src).toContain('/api/stream/mjpeg?')
+    ;(document.body.querySelector('[data-testid="expanded-feed-close"]') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="live-feed-img"]').exists()).toBe(true)
 
     // Error in MJPEG falls back to frame polling
     await wrapper.find('[data-testid="live-feed-img"]').trigger('error')
     await wrapper.vm.$nextTick()
     expect(MockImage.instances.length).toBeGreaterThanOrEqual(5)
+    wrapper.unmount()
   })
 
   it('pauses/resumes, ignores ticks while hidden, and refreshes on visibility return', async () => {

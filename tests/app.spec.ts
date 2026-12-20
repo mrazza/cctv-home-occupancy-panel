@@ -4,7 +4,11 @@ import App from '../app/app.vue'
 import EventTimeline from '../app/components/EventTimeline.vue'
 
 class MockEventSource {
+  static CONNECTING = 0
+  static OPEN = 1
+  static CLOSED = 2
   static instances: MockEventSource[] = []
+  readyState = MockEventSource.CONNECTING
   onopen: (() => void) | null = null
   onerror: (() => void) | null = null
   listeners: Record<string, ((evt: MessageEvent) => void)[]> = {}
@@ -192,11 +196,50 @@ describe('App central layout and state coordinator', () => {
     const pop = wrapper.find('[data-testid="diagnostics-popover"]')
     expect(pop.text()).toContain('SSE Push')
     expect(pop.text()).toContain('36.0 MB')
+    // Transient SSE error (CONNECTING) keeps EventSource open for native reconnect
+    sse.readyState = MockEventSource.CONNECTING
     sse.onerror?.()
+    expect(sse.closed).toBe(false)
+    // Terminal CLOSED error closes and allows retryConnection to reopen
+    sse.readyState = MockEventSource.CLOSED
+    sse.onerror?.()
+    expect(sse.closed).toBe(true)
     await wrapper.find('[data-testid="retry-connection-btn"]').trigger('click')
     await vi.runOnlyPendingTimersAsync()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-testid="diagnostics-popover"]').exists()).toBe(false)
+
+    // Test SSE activity filtering across occupancy, porch, resets, and lowLightOnly
+    const activeSse = MockEventSource.instances[MockEventSource.instances.length - 1]!
+    await wrapper.vm.setEventFilter('occupancy', false)
+    activeSse.emit('activity', { id: 50, event_type: 'PORCH_VISIT', timestamp: '2026-12-19T18:02:00Z' })
+    expect(wrapper.vm.events.some((e: any) => e.id === 50)).toBe(false)
+    activeSse.emit('activity', { id: 51, event_type: 'ENTER', timestamp: '2026-12-19T18:03:00Z' })
+    expect(wrapper.vm.events[0].id).toBe(51)
+    activeSse.emit('activity', { id: 51, event_type: 'ENTER', timestamp: '2026-12-19T18:03:00Z' })
+    activeSse.emit('activity', { id: 510, event_type: 'LEAVE', timestamp: '2026-12-19T18:03:30Z' })
+    activeSse.emit('activity', { id: 511, event_type: 'INFERRED_ENTER', timestamp: '2026-12-19T18:03:45Z' })
+
+    await wrapper.vm.setEventFilter('porch', false)
+    activeSse.emit('activity', { id: 52, event_type: 'PORCH_VISIT', timestamp: '2026-12-19T18:04:00Z' })
+    expect(wrapper.vm.events[0].id).toBe(52)
+
+    await wrapper.vm.setEventFilter('resets', true)
+    activeSse.emit('activity', { id: 53, event_type: 'FORCE_RESET', timestamp: '2026-12-19T18:05:00Z', roi_luminance: 80 })
+    expect(wrapper.vm.events.some((e: any) => e.id === 53)).toBe(false)
+    activeSse.emit('activity', { id: 54, event_type: 'FORCE_RESET', timestamp: '2026-12-19T18:06:00Z', luminance: 20 })
+    expect(wrapper.vm.events[0].id).toBe(54)
+    activeSse.emit('activity', { id: 55, event_type: 'FORCE_RESET', timestamp: '2026-12-19T18:07:00Z' })
+    expect(wrapper.vm.events.some((e: any) => e.id === 55)).toBe(false)
+
+    // Cover lowLightOnly default threshold (50) when daemonConfig is cleared
+    wrapper.vm.daemonConfig = null
+    activeSse.emit('activity', { id: 56, event_type: 'FORCE_RESET', timestamp: '2026-12-19T18:08:00Z', luminance: 48 })
+    expect(wrapper.vm.events[0].id).toBe(56)
+    activeSse.emit('activity', { id: 57, event_type: 'INFERRED_ENTER', timestamp: '2026-12-19T18:09:00Z', luminance: 40 })
+    expect(wrapper.vm.events[0].id).toBe(57)
+    activeSse.emit('activity', { id: 58, event_type: 'LEAVE', timestamp: '2026-12-19T18:10:00Z', luminance: 40 })
+    expect(wrapper.vm.events.some((e: any) => e.id === 58)).toBe(false)
 
     // Cover empty storage_mb fallback and partial storage_mb fields
     wrapper.vm.daemonConfig = { health: { storage_mb: {} } }
@@ -216,6 +259,12 @@ describe('App central layout and state coordinator', () => {
     ;(document as any).exitFullscreen = exitFs
     await wrapper.find('[data-testid="fullscreen-toggle-btn"]').trigger('click')
     expect(reqFs).toHaveBeenCalled()
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, writable: true, value: document.documentElement })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(wrapper.vm.isFullscreen).toBe(true)
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, writable: true, value: null })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(wrapper.vm.isFullscreen).toBe(false)
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, writable: true, value: document.documentElement })
     await wrapper.find('[data-testid="fullscreen-toggle-btn"]').trigger('click')
     expect(exitFs).toHaveBeenCalled()
@@ -348,9 +397,7 @@ describe('App central layout and state coordinator', () => {
           occupancy_status: {
             is_someone_home: true,
             current_occupancy: 3,
-            system_state: 'IDLE',
-            last_updated: '',
-            last_processed_frame: ''
+            last_updated: '2026-12-19T18:05:00Z'
           }
         })
       }
@@ -374,9 +421,11 @@ describe('App central layout and state coordinator', () => {
     fetchMock.mockImplementationOnce(() => makeResponse({ status: 'error' }))
     await wrapper.vm.handleReconcile({ is_someone_home: false, current_occupancy: 0 })
 
-    // Quick adjust +1 with Undo action
+    // Quick adjust +1 merges partial 3-field occupancy_status without flipping to OFFLINE
     await wrapper.vm.handleQuickAdjust(1)
     expect(wrapper.vm.status.current_occupancy).toBe(3)
+    expect(wrapper.vm.status.system_state).toBe('IDLE')
+    expect(wrapper.vm.isOffline).toBe(false)
     const adjustToast = wrapper.vm.toasts.find((t: any) => t.action?.label === 'Undo')
     expect(adjustToast).toBeTruthy()
     await adjustToast.action.onClick()

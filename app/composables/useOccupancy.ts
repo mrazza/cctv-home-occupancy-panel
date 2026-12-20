@@ -118,6 +118,29 @@ export function useOccupancy() {
       fetchConfig()
       fetchEvents()
       fetchStats()
+      if (!eventSource) {
+        connectSse()
+      }
+    }
+  }
+
+  const matchesActiveEventFilter = (evt: CctvEvent): boolean => {
+    if (lowLightOnly.value) {
+      const lux = evt.roi_luminance ?? evt.luminance
+      const threshold = daemonConfig.value?.thresholds?.low_light_luminance ?? 50
+      if (lux === null || lux === undefined || lux >= threshold) {
+        return false
+      }
+    }
+    switch (activeEventFilter.value) {
+      case 'occupancy':
+        return evt.event_type === 'ENTER' || evt.event_type === 'LEAVE' || evt.event_type === 'INFERRED_ENTER'
+      case 'porch':
+        return evt.event_type === 'PORCH_VISIT'
+      case 'resets':
+        return evt.event_type === 'FORCE_RESET' || evt.event_type === 'INFERRED_ENTER'
+      default:
+        return true
     }
   }
 
@@ -323,7 +346,7 @@ export function useOccupancy() {
 
   const applyMutationResult = async (result: any) => {
     if (result?.occupancy_status) {
-      status.value = result.occupancy_status
+      status.value = { ...status.value, ...result.occupancy_status }
       lastSuccessAt.value = new Date().toISOString()
       offlineDiagnostics.value = null
     } else {
@@ -450,9 +473,13 @@ export function useOccupancy() {
         const activity: CctvEvent = JSON.parse(evt.data)
         const isNew = !knownEventIds.has(activity.id)
         knownEventIds.add(activity.id)
-        events.value = [activity, ...events.value.filter(e => e.id !== activity.id)].slice(0, eventsLimit.value)
+        if (matchesActiveEventFilter(activity)) {
+          events.value = [activity, ...events.value.filter(e => e.id !== activity.id)].slice(0, eventsLimit.value)
+          if (isNew) {
+            eventsTotalCount.value++
+          }
+        }
         if (isNew) {
-          eventsTotalCount.value++
           notifyEvent(activity)
         }
         fetchStats()
@@ -472,7 +499,10 @@ export function useOccupancy() {
     })
 
     source.onerror = () => {
-      closeSse()
+      sseConnected.value = false
+      if (source.readyState === EventSource.CLOSED) {
+        closeSse()
+      }
     }
   }
 

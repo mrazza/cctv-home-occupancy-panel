@@ -202,6 +202,8 @@ describe('EventTimeline component', () => {
 
     await wrapper.find('[data-testid="filter-pill-occupancy"]').trigger('click')
     expect(wrapper.emitted('filter-change')?.[0]).toEqual(['occupancy', false])
+    // Counts hidden when filtered so inactive pills do not show misleading (0)
+    expect(wrapper.find('[data-testid="filter-pill-porch"]').text()).toBe('Porch Visits')
     expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(2)
 
     await wrapper.find('[data-testid="filter-low-light"]').trigger('click')
@@ -279,8 +281,8 @@ describe('EventTimeline component', () => {
       nearMisses: [
         {
           meta_filename: 'nm_1.json',
-          clip_filename: 'nm_1.mp4',
-          thumbnail_filename: 'nm_1.jpg',
+          clip_filename: 'nm 1#clip.mp4',
+          thumbnail_filename: 'nm 1#thumb.jpg',
           rejection_reason: 'never_reached_doorway',
           label: 'true_enter',
           tracker_id: 9,
@@ -317,7 +319,7 @@ describe('EventTimeline component', () => {
     // Badge preserves totalCount (> loaded length)
     expect(wrapper.find('[data-testid="near-miss-badge"]').text()).toBe('25')
     const cards = wrapper.findAll('[data-testid="near-miss-item"]')
-    expect(cards[0].find('[data-testid="near-miss-thumb"]').exists()).toBe(true)
+    expect(cards[0].find('[data-testid="near-miss-thumb"]').attributes('src')).toBe('/api/near_miss/thumb/nm%201%23thumb.jpg')
     expect(cards[0].find('[data-testid="near-miss-rejection"]').text()).toContain('never reached doorway')
     expect(cards[0].find('[data-testid="near-miss-label-badge"]').text()).toBe('True Enter')
     expect(cards[0].text()).toContain('Approach (-1) → Threshold (0)')
@@ -337,7 +339,7 @@ describe('EventTimeline component', () => {
     expect(wrapper.emitted('delete-near-miss')?.[0]).toEqual(['nm_1.json'])
 
     await cards[0].find('[data-testid="near-miss-replay-btn"]').trigger('click')
-    expect((wrapper.emitted('view-snapshot')?.[0]?.[0] as any).videoSrc).toBe('/api/near_miss/nm_1.mp4')
+    expect((wrapper.emitted('view-snapshot')?.[0]?.[0] as any).videoSrc).toBe('/api/near_miss/nm%201%23clip.mp4')
 
     await wrapper.find('[data-testid="load-more-near-misses-btn"]').trigger('click')
     expect(wrapper.emitted('fetch-near-misses')?.[1]).toEqual([true])

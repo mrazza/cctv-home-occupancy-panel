@@ -56,7 +56,7 @@ describe('Nitro catch-all API server proxy', () => {
     })
   })
 
-  it('rejects path traversal and protocol-relative paths with 400', async () => {
+  it('rejects path traversal, encoded traversal, and protocol-relative paths with 400', async () => {
     await expect(handler({ path: '/api/snapshot/../secret' } as any)).rejects.toMatchObject({
       statusCode: 400
     })
@@ -64,6 +64,15 @@ describe('Nitro catch-all API server proxy', () => {
       statusCode: 400
     })
     await expect(handler({ path: '/api//evil.com/status' } as any)).rejects.toMatchObject({
+      statusCode: 400
+    })
+    await expect(handler({ path: '/api/snapshot/%2e%2e/secret' } as any)).rejects.toMatchObject({
+      statusCode: 400
+    })
+    await expect(handler({ path: '/api/clip/foo%2fbar' } as any)).rejects.toMatchObject({
+      statusCode: 400
+    })
+    await expect(handler({ path: '/api/near_miss/foo%5cbar' } as any)).rejects.toMatchObject({
       statusCode: 400
     })
     expect(proxyRequest).not.toHaveBeenCalled()
@@ -104,13 +113,12 @@ describe('Nitro catch-all API server proxy', () => {
   })
 
   it('tracks /stream/events and aborts/destroys cleanly on closeActiveStreams shutdown', async () => {
-    const closeHandlers: Record<string, () => void> = {}
-    const req = {
-      on: vi.fn((ev: string, cb: () => void) => { closeHandlers[ev] = cb }),
+    const req = { socket: { destroy: vi.fn() } }
+    const res = {
+      on: vi.fn(),
       off: vi.fn(),
-      socket: { destroy: vi.fn() }
+      end: vi.fn()
     }
-    const res = { end: vi.fn() }
     const mockEvent = { path: '/api/stream/events', node: { req, res } } as any
 
     let capturedSignal: AbortSignal | null = null
@@ -129,18 +137,18 @@ describe('Nitro catch-all API server proxy', () => {
     expect(capturedSignal!.aborted).toBe(true)
     expect(res.end).toHaveBeenCalledTimes(1)
     expect(req.socket.destroy).toHaveBeenCalledTimes(1)
-    expect(req.off).toHaveBeenCalledWith('close', expect.any(Function))
+    expect(res.off).toHaveBeenCalledWith('close', expect.any(Function))
     expect(activeStreams.size).toBe(0)
   })
 
-  it('aborts upstream /stream/events request on client disconnect', async () => {
+  it('aborts upstream /stream/events request on response close', async () => {
     let onClose: (() => void) | null = null
-    const req = {
+    const req = { socket: { destroy: vi.fn() } }
+    const res = {
       on: vi.fn((_ev: string, cb: () => void) => { onClose = cb }),
       off: vi.fn(),
-      socket: { destroy: vi.fn() }
+      end: vi.fn()
     }
-    const res = { end: vi.fn() }
     const mockEvent = { path: '/api/stream/events', node: { req, res } } as any
 
     let capturedSignal: AbortSignal | null = null
