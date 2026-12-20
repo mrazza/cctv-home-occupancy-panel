@@ -340,7 +340,8 @@ describe('EventTimeline component', () => {
     expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(1)
 
     await wrapper.find('[data-testid="filter-pill-occupancy"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(1)
+    // Includes ENTER and INFERRED_ENTER
+    expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(2)
 
     await wrapper.find('[data-testid="filter-pill-resets"]').trigger('click')
     expect(wrapper.findAll('[data-testid="timeline-item"]')).toHaveLength(1)
@@ -427,9 +428,16 @@ describe('EventTimeline component', () => {
     const cards = wrapper.findAll('[data-testid="near-miss-item"]')
     expect(cards).toHaveLength(4)
     expect(cards[0].text()).toContain('Tracker #9')
-    expect(cards[0].text()).toContain('Doorway (+1)')
+    // Default (non-corridor) mode uses dual-zone labels
+    expect(cards[0].text()).toContain('Inside (+1)')
     expect(cards[0].text()).toContain('Porch Lux:30.2')
     expect(cards[1].text()).toContain('Tracker #?')
+    expect(cards[1].text()).toContain('Outside (-1)')
+    expect(cards[2].text()).toContain('Threshold (0)')
+
+    // Switching crossingMode to doorway_corridor switches origin labels
+    await wrapper.setProps({ crossingMode: 'doorway_corridor' })
+    expect(cards[0].text()).toContain('Doorway (+1)')
     expect(cards[1].text()).toContain('Approach (-1)')
     expect(cards[2].text()).toContain('Threshold (0)')
 

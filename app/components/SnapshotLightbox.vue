@@ -176,6 +176,7 @@ const svgWidth = computed(() => props.trajectory?.frameWidth || videoWidth.value
 const svgHeight = computed(() => props.trajectory?.frameHeight || videoHeight.value)
 
 const canShowTrajectory = computed(() =>
+  !videoError.value &&
   activeTab.value === 'video' &&
   Boolean(props.trajectory && props.trajectory.points.length > 0) &&
   svgWidth.value > 0 &&

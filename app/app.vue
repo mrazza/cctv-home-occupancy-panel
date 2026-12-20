@@ -57,6 +57,7 @@
               :near-misses-unavailable="nearMissesUnavailable"
               :near-misses-error="nearMissesError"
               :near-miss-count="status.near_miss_count"
+              :crossing-mode="status.crossing_mode"
               @view-snapshot="openLightbox"
               @load-more="handleLoadMore"
               @fetch-near-misses="fetchNearMisses"

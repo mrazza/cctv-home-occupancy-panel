@@ -408,10 +408,11 @@ describe('LiveFeedCard component', () => {
     expect(legend?.textContent).toContain('Doorway (+1)')
     expect(legend?.textContent).toContain('Approach (-1)')
     expect(legend?.textContent).toContain('Detection ROI')
-    // Toggle zones off so only ROI legend renders
+    // Toggle zones off so only ROI legend renders (includes both Detection ROI and Motion ROI)
     zonesCheckbox.click()
     await wrapper.vm.$nextTick()
     expect(legend?.textContent).not.toContain('Corridor:')
+    expect(legend?.textContent).toContain('Detection ROI')
     expect(legend?.textContent).toContain('Motion ROI')
   })
 })

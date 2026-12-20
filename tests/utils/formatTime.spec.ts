@@ -109,9 +109,16 @@ describe('formatTime utility', () => {
     expect(invalidDate).toBeNull()
     expect(parseTimestamp(null)).toBeNull()
 
-    const invalidCompact = parseTimestamp('20261219_999999')
-    // JS Date rolls overflowed fields forward unless NaN; ensure parseTimestamp returns a Date or null safely
-    expect(invalidCompact === null || invalidCompact instanceof Date).toBe(true)
+    // Out-of-range and rollover compact timestamps return null instead of rolling forward
+    expect(parseTimestamp('20260019_120000')).toBeNull()
+    expect(parseTimestamp('20261319_120000')).toBeNull()
+    expect(parseTimestamp('20261200_120000')).toBeNull()
+    expect(parseTimestamp('20261232_120000')).toBeNull()
+    expect(parseTimestamp('20261219_240000')).toBeNull()
+    expect(parseTimestamp('20261219_126000')).toBeNull()
+    expect(parseTimestamp('20261219_120060')).toBeNull()
+    expect(parseTimestamp('20261219_999999')).toBeNull()
+    expect(parseTimestamp('20260230_120000')).toBeNull()
 
     const formatted = formatTime('20260530_100000_500000', new Date(2026, 4, 30, 12, 0, 0))
     expect(formatted).toContain('Today @')
